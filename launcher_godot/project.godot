@@ -1,0 +1,22 @@
+; TBA Godot 启动器 POC 的工程文件。
+; 只用于验证“Godot 导出的启动器在 360 下的表现”，不是正式发布版。
+config_version=5
+
+[application]
+
+config/name="TBA Launcher (Godot POC)"
+run/main_scene="res://launcher.tscn"
+config/features=PackedStringArray("4.7", "GL Compatibility")
+config/version="0.1.2"
+
+[display]
+
+window/size/viewport_width=860
+window/size/viewport_height=600
+window/size/resizable=true
+window/stretch/mode="canvas_items"
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"

@@ -1,0 +1,35 @@
+# 构建产物与缓存
+**/bin/
+**/obj/
+**/build/
+.nuget/
+.dotnet-home/
+.xdg/
+.build-home/
+.tmp/
+.vs/
+*.user
+
+# 本地测试与调试产物
+test-dist/
+.shots/
+.build/
+.acl-repair/
+*.log
+/invite.pending
+/launcher.json
+/state.json
+
+# 大文件 / 游戏数据
+TBA_Launcher_godot.exe
+*.pck
+
+# 根目录的旧构建产物（发布包在 dist/）
+/TBA_Launcher.exe
+
+# 本地图标预览
+/icon-previews/
+
+# 内部任务提示词
+/提示词.txt
+

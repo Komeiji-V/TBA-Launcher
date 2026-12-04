@@ -1,0 +1,7 @@
+.godot/
+build/
+launcher.json
+state.json
+invite.pending
+versions/
+launcher.log
