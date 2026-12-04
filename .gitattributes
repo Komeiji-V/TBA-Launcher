@@ -1,0 +1,11 @@
+* text=auto
+*.cs text eol=crlf
+*.ps1 text eol=crlf
+*.sh text eol=lf
+*.gd text eol=lf
+*.md text eol=crlf
+*.png binary
+*.ico binary
+*.exe binary
+*.cer binary
+*.pem text
