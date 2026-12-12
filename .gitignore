@@ -31,6 +31,8 @@ TBA_Launcher_godot.exe
 
 # 本地图标预览
 /icon-previews/
+/test-artifacts/
+/test-real/
 
 # 内部任务提示词
 /提示词.txt

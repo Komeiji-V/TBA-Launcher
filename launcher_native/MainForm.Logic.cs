@@ -31,6 +31,13 @@ namespace TbaLauncher
                 _serverBox.Text = server;
                 _centralBox.Text = Json.Str(_settings, "central_url").Trim().TrimEnd('/');
                 _strict = Json.Bool(_settings, "strict", false) || !Json.Bool(_settings, "allow_custom", true);
+
+                var hasUa = _settings.ContainsKey("download_user_agent");
+                var ua = hasUa ? Json.Str(_settings, "download_user_agent").Trim() : "pan.baidu.com";
+                _downloadUserAgent = hasUa ? ua : "pan.baidu.com";
+                if (_uaBox != null) _uaBox.Text = _downloadUserAgent;
+                var retries = Json.Long(_settings, "download_retries", 3);
+                _downloadRetries = (int)Math.Max(0, Math.Min(10, retries));
             }
             finally
             {
@@ -44,6 +51,7 @@ namespace TbaLauncher
             {
                 _settings["server_url"] = _serverBox.Text.Trim().TrimEnd('/');
                 _settings["central_url"] = _centralBox.Text.Trim().TrimEnd('/');
+                if (_uaBox != null) _settings["download_user_agent"] = _uaBox.Text.Trim();
                 _settings["strict"] = _strict;
                 _settings["allow_custom"] = !_strict;
                 Json.Save(SettingsPath, _settings);
@@ -69,6 +77,8 @@ namespace TbaLauncher
             _plan = null;
             _serverBuild = "";
             _signed = false;
+            _signedExeMeta = null;
+            _exeCachePath = "";
             ApplyUpdateState(false);
             SetConnected(ConnState.Offline);
             SetStatus("设置已改变，请重新检查更新。", Theme.Muted);
@@ -219,8 +229,7 @@ namespace TbaLauncher
                 {
                     var candidates = new[]
                     {
-                        Path.Combine(AppDir, GamePrefix + "4.7.exe"),
-                        Path.Combine(AppDir, "engines", "4.7", GamePrefix + "4.7.exe")
+                        Path.Combine(AppDir, GamePrefix + "4.7.exe")
                     };
                     foreach (var candidate in candidates)
                     {
@@ -597,11 +606,20 @@ namespace TbaLauncher
                 }
 
                 FileMeta pckMeta;
+                FileMeta exeMeta = null;
                 if (signed)
                 {
                     var files = Json.Dict(manifest, "files");
                     if (files == null) { Fail("服务器上的游戏文件不完整，请联系服主。"); return false; }
-                    pckMeta = ParseFile(Json.Dict(files, "pck"), true, hub);
+                    // 只取 exe 的 sha256/size 用于本地校验，绝不读取或请求 exe.url。
+                    exeMeta = ParseMetaOnly(Json.Dict(files, "exe"));
+                    if (exeMeta == null || exeMeta.Sha256.Length != 64 || exeMeta.Size <= 0)
+                    {
+                        Fail("签名清单缺少游戏程序校验信息，请联系服主。");
+                        return false;
+                    }
+                    // 相对 /downloads/... 是旧清单兼容，拼 server_url，不拼 hub。
+                    pckMeta = ParseFile(Json.Dict(files, "pck"), true, server);
                 }
                 else
                 {
@@ -617,12 +635,17 @@ namespace TbaLauncher
                 {
                     Server = server,
                     Build = build,
+                    Engine = engine,
                     Signed = signed,
                     SecurityMin = floor,
                     BuildSeq = seq,
-                    Pck = pckMeta
+                    Pck = pckMeta,
+                    Exe = exeMeta
                 };
                 _plan.Revoked.AddRange(revoked);
+                // 独立保存已验签的 exe 元数据：即使后续 Fail 清掉 _plan，
+                // 下一次“开始游戏”仍然必须按签名哈希校验，不能被绕过。
+                _signedExeMeta = signed ? exeMeta : null;
 
                 var current = CurrentBuild;
                 _activeBuild = current;
@@ -684,7 +707,9 @@ namespace TbaLauncher
                 var pck = await EnsureFileAsync("游戏数据", _plan.Pck, dest);
                 if (pck == null)
                 {
-                    Fail("游戏数据下载失败，请检查网络后重试。");
+                    Fail(string.IsNullOrEmpty(_lastDownloadError)
+                        ? "游戏数据下载失败，请检查网络后重试。"
+                        : _lastDownloadError);
                     return;
                 }
                 if (!File.Exists(EngineExePath))
@@ -719,107 +744,277 @@ namespace TbaLauncher
 
         private async Task<string> EnsureFileAsync(string label, FileMeta meta, string dest)
         {
+            _lastDownloadError = "";
             var want = (meta.Sha256 ?? "").ToLowerInvariant();
             if (want.Length != 64)
             {
-                Log("游戏数据信息不完整，请联系服主。", Theme.Err);
-                return null;
-            }
-            if (File.Exists(dest) && HashFile(dest) == want)
-            {
-                DebugLog(label + " exists: " + dest);
-                Log(label + " 已存在且校验通过。", Theme.Muted);
-                return dest;
-            }
-            if (meta.Urls.Count == 0)
-            {
-                Log("没有可用的下载地址，请联系服主。", Theme.Err);
+                _lastDownloadError = "游戏数据信息不完整，请联系服主。";
+                Log(_lastDownloadError, Theme.Err);
                 return null;
             }
             var part = dest + ".part";
+            var partMeta = part + ".meta";
+
+            if (File.Exists(dest))
+            {
+                SetStatus("校验已有 " + label + "…", Theme.Accent);
+                var existing = await Task.Run(() => HashFile(dest));
+                if (existing == want)
+                {
+                    DebugLog(label + " exists: " + dest);
+                    Log(label + " 已存在且校验通过。", Theme.Muted);
+                    return dest;
+                }
+                Log("已有 " + label + " 哈希不匹配，重新下载。", Theme.Accent);
+                try { File.Delete(dest); } catch { }
+            }
+
+            if (meta.Urls.Count == 0)
+            {
+                _lastDownloadError = "没有可用的下载地址，请联系服主。";
+                Log(_lastDownloadError, Theme.Err);
+                return null;
+            }
+
+            // 上次已经下满但还没移动：先本地校验，不重复下载。
+            if (File.Exists(part) && meta.Size > 0 && new FileInfo(part).Length == meta.Size)
+            {
+                SetStatus("校验未完成 " + label + "…", Theme.Accent);
+                var fullHash = await Task.Run(() => HashFile(part));
+                if (fullHash == want)
+                    return FinishPart(part, dest, partMeta, label);
+                Log("未完成文件哈希不匹配，删除后重新下载。", Theme.Accent);
+                DeletePart(part, partMeta);
+            }
+
             foreach (var url in meta.Urls)
             {
-                try { if (File.Exists(part)) File.Delete(part); } catch { }
-                var ok = await DownloadFileAsync(url, part, label);
-                if (!ok)
+                if (_closing) return null;
+                Log("下载地址：" + url, Theme.Muted);
+                Log("下载 User-Agent：" + (string.IsNullOrEmpty(_downloadUserAgent) ? "空（不发送）" : _downloadUserAgent), Theme.Muted);
+                DebugLog("download " + label + " ua=" +
+                         (string.IsNullOrEmpty(_downloadUserAgent) ? "<none>" : _downloadUserAgent) + " url=" + url);
+                SetStatus(label + " 下载中…", Theme.Accent);
+                SetProgress(true, 0, label + "：准备下载");
+
+                var outcome = await _downloader.DownloadAsync(url, dest, meta.Size,
+                    (got, total, text) => SetProgress(true, total > 0 ? (int)Math.Min(100, got * 100 / total) : 0,
+                        label + "：" + text));
+
+                if (!outcome.Ok)
                 {
-                    Log("下载中断，正在尝试其他地址…", Theme.Accent);
+                    _lastDownloadError = outcome.Error;
+                    Log("下载失败：" + outcome.Error, Theme.Err);
+                    if (outcome.StopAll) return null;
                     continue;
                 }
-                if (HashFile(part) != want)
+
+                if (!File.Exists(part))
                 {
-                    Log("下载的文件校验失败，正在重试…", Theme.Accent);
-                    DebugLog(label + " hash mismatch: " + url);
-                    try { File.Delete(part); } catch { }
+                    _lastDownloadError = "下载过程没有生成临时文件，请重试。";
+                    Log(_lastDownloadError, Theme.Err);
                     continue;
                 }
                 if (meta.Size > 0 && new FileInfo(part).Length != meta.Size)
                 {
-                    Log("文件大小不匹配，正在重试…", Theme.Accent);
-                    try { File.Delete(part); } catch { }
+                    _lastDownloadError = "下载文件大小不匹配（期望 " + meta.Size + " 字节，实际 " +
+                                         new FileInfo(part).Length + " 字节），已删除临时文件。";
+                    Log(_lastDownloadError, Theme.Err);
+                    DeletePart(part, partMeta);
                     continue;
                 }
-                try
+
+                SetStatus("校验下载的 " + label + "…", Theme.Accent);
+                SetProgress(true, 100, label + "：校验中");
+                var actual = await Task.Run(() => HashFile(part));
+                if (actual != want)
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
-                    if (File.Exists(dest)) File.Delete(dest);
-                    File.Move(part, dest);
-                    SetProgress(true, 100, label + " 已下载");
-                    DebugLog(label + " downloaded: " + dest);
-                    return dest;
+                    _lastDownloadError = "下载文件 SHA-256 校验失败（期望 " + want + "，实际 " + actual + "）。";
+                    Log(_lastDownloadError, Theme.Err);
+                    DeletePart(part, partMeta);
+                    continue;
                 }
-                catch (Exception ex)
-                {
-                    DebugLog("move " + label + ": " + ex.Message);
-                    Log("保存游戏数据失败，请检查启动器目录权限。", Theme.Err);
-                    try { File.Delete(part); } catch { }
-                    return null;
-                }
+
+                return FinishPart(part, dest, partMeta, label);
             }
-            Log("游戏数据下载失败，请检查网络后重试。", Theme.Err);
+
+            if (string.IsNullOrEmpty(_lastDownloadError))
+                _lastDownloadError = "游戏数据下载失败，请检查网络后重试。";
+            Log("下载失败：" + _lastDownloadError, Theme.Err);
             return null;
         }
 
-        private async Task<bool> DownloadFileAsync(string url, string dest, string label)
+        private string FinishPart(string part, string dest, string partMeta, string label)
         {
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(dest));
-                using (var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) })
-                using (var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead))
+                if (File.Exists(dest)) File.Delete(dest);
+                File.Move(part, dest);
+                try { if (File.Exists(partMeta)) File.Delete(partMeta); } catch { }
+                for (var i = 0; i < 8; i++)
                 {
-                    if (!response.IsSuccessStatusCode)
-                    {
-                        DebugLog("download HTTP " + (int)response.StatusCode + ": " + url);
-                        return false;
-                    }
-                    var total = response.Content.Headers.ContentLength ?? 0;
-                    using (var input = await response.Content.ReadAsStreamAsync())
-                    using (var output = new FileStream(dest, FileMode.Create, FileAccess.Write, FileShare.None))
-                    {
-                        var buffer = new byte[81920];
-                        long got = 0;
-                        int read;
-                        while ((read = await input.ReadAsync(buffer, 0, buffer.Length)) > 0)
-                        {
-                            output.Write(buffer, 0, read);
-                            got += read;
-                            SetProgress(true, total > 0 ? (int)Math.Min(100, got * 100 / total) : 0,
-                                label + "：" + FormatSize(got) + (total > 0 ? " / " + FormatSize(total) : ""));
-                        }
-                    }
+                    var seg = part + "." + i;
+                    try { if (File.Exists(seg)) File.Delete(seg); } catch { }
                 }
-                return true;
+                SetProgress(true, 100, label + " 已下载");
+                DebugLog(label + " downloaded: " + dest);
+                return dest;
             }
             catch (Exception ex)
             {
-                DebugLog("download failed " + url + ": " + ex.Message);
-                try { if (File.Exists(dest)) File.Delete(dest); } catch { }
-                return false;
+                _lastDownloadError = "保存 " + label + " 失败，请检查启动器目录权限。";
+                DebugLog("move " + label + ": " + ex.Message);
+                Log(_lastDownloadError, Theme.Err);
+                DeletePart(part, partMeta);
+                return null;
+            }
+        }
+
+        private static void DeletePart(string part, string partMeta)
+        {
+            try { if (File.Exists(part)) File.Delete(part); } catch { }
+            try { if (File.Exists(partMeta)) File.Delete(partMeta); } catch { }
+            for (var i = 0; i < 8; i++)
+            {
+                var seg = part + "." + i;
+                try { if (File.Exists(seg)) File.Delete(seg); } catch { }
             }
         }
 
         // ------------------------------------------------------------ 开始游戏
+
+        private sealed class ExeCheckResult
+        {
+            public bool Ok;
+            public bool Missing;
+            public bool CacheHit;
+            public string Path = "";
+            public string Expected = "";
+            public string Actual = "";
+            public long ExpectedSize;
+            public long ActualSize;
+            public string Reason = "";
+        }
+
+        private async Task<ExeCheckResult> VerifyEngineExeAsync(FileMeta expected)
+        {
+            var result = new ExeCheckResult
+            {
+                Path = EngineExePath,
+                Expected = expected == null ? "" : expected.Sha256,
+                ExpectedSize = expected == null ? 0 : expected.Size
+            };
+            if (expected == null || expected.Sha256.Length != 64)
+            {
+                result.Reason = "签名清单缺少游戏程序校验信息。";
+                return result;
+            }
+
+            FileInfo before;
+            try
+            {
+                before = new FileInfo(EngineExePath);
+                if (!before.Exists)
+                {
+                    result.Missing = true;
+                    result.Reason = "缺少游戏程序，请使用完整分发包。";
+                    return result;
+                }
+            }
+            catch (Exception ex)
+            {
+                result.Reason = "无法读取游戏程序：" + ex.Message;
+                return result;
+            }
+
+            result.ActualSize = before.Length;
+            if (expected.Size > 0 && before.Length != expected.Size)
+            {
+                result.Actual = "未计算（文件大小不符）";
+                result.Reason = "本地游戏程序校验失败（文件可能被替换或损坏）。";
+                return result;
+            }
+
+            var mtime = before.LastWriteTimeUtc.Ticks;
+            if (_exeCachePath.Equals(EngineExePath, StringComparison.OrdinalIgnoreCase) &&
+                _exeCacheSize == before.Length && _exeCacheMtime == mtime &&
+                string.Equals(_exeCacheSha, expected.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                result.Ok = true;
+                result.CacheHit = true;
+                result.Actual = expected.Sha256;
+                return result;
+            }
+
+            SetStatus("正在校验本地游戏程序…", Theme.Accent);
+            Log("正在校验本地游戏程序…", Theme.Muted);
+            var actual = await Task.Run(() => HashFile(EngineExePath));
+            if (_closing) return result;
+
+            FileInfo after;
+            try { after = new FileInfo(EngineExePath); }
+            catch (Exception ex)
+            {
+                result.Reason = "无法读取游戏程序：" + ex.Message;
+                return result;
+            }
+            if (!after.Exists)
+            {
+                result.Missing = true;
+                result.Reason = "缺少游戏程序，请使用完整分发包。";
+                return result;
+            }
+            result.ActualSize = after.Length;
+            if (after.Length != before.Length || after.LastWriteTimeUtc.Ticks != mtime)
+            {
+                result.Actual = string.IsNullOrEmpty(actual) ? "无法计算" : actual;
+                result.Reason = "本地游戏程序校验失败（文件在校验过程中发生变化）。";
+                return result;
+            }
+
+            result.Actual = string.IsNullOrEmpty(actual) ? "无法计算" : actual;
+            if (actual.Length != 64 || !string.Equals(actual, expected.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                result.Reason = "本地游戏程序校验失败（文件可能被替换或损坏）。";
+                return result;
+            }
+
+            _exeCachePath = EngineExePath;
+            _exeCacheSize = after.Length;
+            _exeCacheMtime = mtime;
+            _exeCacheSha = actual;
+            result.Ok = true;
+            result.Actual = actual;
+            return result;
+        }
+
+        private void ShowExeCheckFailure(ExeCheckResult check)
+        {
+            var sb = new StringBuilder();
+            if (check.Missing)
+            {
+                sb.AppendLine("engine/ 里没有找到游戏程序：");
+                sb.AppendLine(check.Path);
+                sb.AppendLine();
+                sb.AppendLine("请使用完整分发包，把游戏程序放回 engine/。");
+                sb.AppendLine("启动器不会自动下载游戏程序。");
+            }
+            else
+            {
+                sb.AppendLine("本地游戏程序校验失败（文件可能被替换或损坏）。");
+                sb.AppendLine();
+                sb.AppendLine("文件：" + check.Path);
+                sb.AppendLine("期望 SHA-256：" + check.Expected);
+                sb.AppendLine("实际 SHA-256：" + (string.IsNullOrEmpty(check.Actual) ? "无法计算" : check.Actual));
+                if (check.ExpectedSize > 0)
+                    sb.AppendLine("大小：期望 " + check.ExpectedSize + " 字节，实际 " + check.ActualSize + " 字节");
+                sb.AppendLine();
+                sb.AppendLine("启动器不会自动下载游戏程序。请重新下载完整分发包，不要单独替换 exe。");
+            }
+            ShowConfirm(check.Missing ? "缺少游戏程序" : "本地游戏程序校验失败",
+                sb.ToString().TrimEnd(), "知道了", null);
+        }
 
         private async Task PlayAsync(string inviteRoom, string inviteServer)
         {
@@ -830,15 +1025,51 @@ namespace TbaLauncher
                 Fail("游戏已经在运行，已阻止重复启动。请先关闭当前游戏窗口。");
                 return;
             }
-            if (!File.Exists(EngineExePath) || !File.Exists(EnginePckPath))
+            if (!File.Exists(EngineExePath))
             {
-                Fail("engine/ 里缺少游戏程序或 pck。请先点“检查更新”，或放入完整客户端。");
+                var missing = new ExeCheckResult
+                {
+                    Path = EngineExePath,
+                    Missing = true,
+                    Reason = "缺少游戏程序，请使用完整分发包。"
+                };
+                DebugLog("exe verify failed missing=True path=" + missing.Path + " expected=" +
+                         (_signedExeMeta == null ? "" : _signedExeMeta.Sha256));
+                Fail(missing.Reason);
+                ShowExeCheckFailure(missing);
+                return;
+            }
+            if (!File.Exists(EnginePckPath))
+            {
+                Fail("engine/ 里缺少游戏数据 pck。请先点“检查更新”，或放入完整客户端。");
                 return;
             }
             SetBusy(true);
             SetStatus("准备中…", Theme.Accent);
             try
             {
+                var expectedExe = _signedExeMeta ?? (_plan != null && _plan.Signed ? _plan.Exe : null);
+                if (expectedExe != null)
+                {
+                    var check = await VerifyEngineExeAsync(expectedExe);
+                    if (!check.Ok)
+                    {
+                        DebugLog("exe verify failed missing=" + check.Missing + " expected=" + check.Expected +
+                                 " actual=" + check.Actual + " expected_size=" + check.ExpectedSize +
+                                 " actual_size=" + check.ActualSize + " path=" + check.Path);
+                        Fail(check.Reason);
+                        ShowExeCheckFailure(check);
+                        return;
+                    }
+                    DebugLog("exe verify ok cache=" + check.CacheHit + " sha=" + check.Actual + " path=" + check.Path);
+                    if (check.CacheHit) Log("本地游戏程序校验通过（缓存）。", Theme.Muted);
+                    else Log("本地游戏程序校验通过：sha256=" + check.Actual, Theme.Muted);
+                }
+                else
+                {
+                    Log("未获取签名清单，无法校验本地游戏程序。", Theme.Accent);
+                }
+
                 SaveSettings();
                 if (_plan != null) SaveStateAfterPlay();
                 var args = "";
@@ -1364,18 +1595,18 @@ namespace TbaLauncher
 
         private FileMeta ParseFile(Dictionary<string, object> d, bool hasUrls, string baseUrl)
         {
-            if (d == null) return null;
-            var meta = new FileMeta
-            {
-                Sha256 = Json.Str(d, "sha256").Trim().ToLowerInvariant(),
-                Size = Json.Long(d, "size")
-            };
-            if (meta.Sha256.Length != 64) return null;
+            var meta = ParseMetaOnly(d);
+            if (meta == null) return null;
             if (hasUrls)
             {
                 foreach (var u in Json.Strings(d, "urls"))
                 {
                     var url = ResolveUrl(baseUrl, u);
+                    if (url != "" && !meta.Urls.Contains(url)) meta.Urls.Add(url);
+                }
+                if (meta.Urls.Count == 0)
+                {
+                    var url = ResolveUrl(baseUrl, Json.Str(d, "url"));
                     if (url != "") meta.Urls.Add(url);
                 }
             }
@@ -1384,6 +1615,19 @@ namespace TbaLauncher
                 var url = ResolveUrl(baseUrl, Json.Str(d, "url"));
                 if (url != "") meta.Urls.Add(url);
             }
+            return meta;
+        }
+
+        /// <summary>只解析 sha256/size，不保存任何 URL；用于本地 exe 校验。</summary>
+        private static FileMeta ParseMetaOnly(Dictionary<string, object> d)
+        {
+            if (d == null) return null;
+            var meta = new FileMeta
+            {
+                Sha256 = Json.Str(d, "sha256").Trim().ToLowerInvariant(),
+                Size = Json.Long(d, "size")
+            };
+            if (meta.Sha256.Length != 64) return null;
             return meta;
         }
 

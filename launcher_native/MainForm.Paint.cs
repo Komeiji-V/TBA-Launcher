@@ -147,6 +147,11 @@ namespace TbaLauncher
                     PaintInput(g, _cCentralBox, IsInputFocused(_centralBox));
                 DrawWrapped(g, "留空时默认使用官方 hub；私服邀请请填对应 TBA-hub 地址。", f12, Theme.Muted,
                     _cAdvHint, _advHintH);
+                Theme.DrawText(g, "下载 User-Agent", f12, Theme.Muted, _cUaCaption, ContentAlignment.MiddleLeft, false);
+                if (!_versionOpen && !_confirmOpen && !_inviteModalOpen && _cUaBox.Height > 0)
+                    PaintInput(g, _cUaBox, IsInputFocused(_uaBox));
+                DrawWrapped(g, "留空表示不发送 User-Agent；默认 pan.baidu.com。", f12, Theme.Muted,
+                    _cUaHint, _uaHintH);
                 Theme.DrawButton(g, _cReg, "注册 tba:// 邀请链接", false,
                     _hoverId == "register", _pressedId == "register", !_busy);
                 Theme.DrawButton(g, _cUnreg, "删除注册", false,

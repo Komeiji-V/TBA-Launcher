@@ -19,8 +19,10 @@
     <Description>东方武斗祭 Plus 重制 启动器</Description>
     <Copyright>Copyright © 2026 TBA</Copyright>
     <NeutralLanguage>zh-CN</NeutralLanguage>
-    <Version>0.1.2</Version>
-    <FileVersion>0.1.2.0</FileVersion>
+    <Version>0.1.3</Version>
+    <FileVersion>0.1.3.0</FileVersion>
+    <InformationalVersion>0.1.3</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="app.ico" />

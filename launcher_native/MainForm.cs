@@ -20,7 +20,7 @@ namespace TbaLauncher
     /// </summary>
     internal sealed partial class MainForm : Form
     {
-        private const string LauncherVersion = "0.1.2";
+        private const string LauncherVersion = "0.1.3";
         private const string DefaultServer = "https://tba-server.komeijiv.cn";
         private const string DefaultCentral = "https://tba-hub.komeijiv.cn";
         private const float CardRadius = 5f;
@@ -70,6 +70,17 @@ namespace TbaLauncher
         private System.Windows.Forms.Timer _inviteTimer;
         private bool _started;
 
+        // 下载与本地游戏程序校验
+        private string _downloadUserAgent = "pan.baidu.com";
+        private int _downloadRetries = 3;
+        private FileDownloader _downloader;
+        private string _lastDownloadError = "";
+        private string _exeCachePath = "";
+        private long _exeCacheSize;
+        private long _exeCacheMtime;
+        private string _exeCacheSha = "";
+        private FileMeta _signedExeMeta;
+
         // ------------------------------------------------------------ 缩放与布局
 
         private float _scale = 1f;
@@ -77,8 +88,10 @@ namespace TbaLauncher
         private bool _scaling;
         private TextBox _serverBox;
         private TextBox _centralBox;
+        private TextBox _uaBox;
         private Panel _serverHost;
         private Panel _centralHost;
+        private Panel _uaHost;
 
         private Rectangle _headerRect;
         private Rectangle _leftCard;
@@ -116,6 +129,9 @@ namespace TbaLauncher
         private Rectangle _cAdvCaption;
         private Rectangle _cCentralBox;
         private Rectangle _cAdvHint;
+        private Rectangle _cUaCaption;
+        private Rectangle _cUaBox;
+        private Rectangle _cUaHint;
         private Rectangle _cReg;
         private Rectangle _cUnreg;
         private Rectangle _cInviteStatus;
@@ -125,6 +141,7 @@ namespace TbaLauncher
         private int _certH;
         private int _inviteTopH;
         private int _advHintH;
+        private int _uaHintH;
         private int _advHint2H;
         private int _inviteStatusH;
 
@@ -292,6 +309,12 @@ namespace TbaLauncher
             LoadCert();
             MigrateLayout();
             LoadSettingsToUi();
+            _downloader = new FileDownloader(
+                msg => Log(msg, Theme.Muted),
+                DebugLog,
+                () => _closing);
+            _downloader.UserAgent = _downloadUserAgent;
+            _downloader.Retries = _downloadRetries;
             RefreshCurrentVersion();
             RefreshInviteStatus(false);
             SeedStartupLog();
@@ -380,6 +403,7 @@ namespace TbaLauncher
             try { if (_rsa != null) _rsa.Dispose(); } catch { }
             try { if (_cert != null) _cert.Dispose(); } catch { }
             try { _http.Dispose(); } catch { }
+            try { if (_downloader != null) _downloader.Dispose(); } catch { }
             if (_logBuffer != null) _logBuffer.Dispose();
             if (_versionBuffer != null) _versionBuffer.Dispose();
         }
@@ -459,6 +483,40 @@ namespace TbaLauncher
             _centralHost.MouseWheel += (s, e) => WheelAt(e);
             _centralHost.Cursor = Cursors.IBeam;
             Controls.Add(_centralHost);
+
+            _uaHost = new Panel
+            {
+                BackColor = Theme.Card2,
+                Visible = false,
+                TabStop = false
+            };
+            _uaBox = new WheelTextBox();
+            _uaBox.Multiline = false;
+            _uaBox.WordWrap = false;
+            _uaBox.ScrollBars = ScrollBars.None;
+            _uaBox.BorderStyle = BorderStyle.None;
+            _uaBox.BackColor = Theme.Card2;
+            _uaBox.ForeColor = Theme.Text;
+            _uaBox.ShortcutsEnabled = true;
+            _uaBox.MaxLength = 300;
+            _uaBox.TextChanged += (s, e) => OnDownloadSettingsChanged();
+            _uaBox.GotFocus += (s, e) => Invalidate();
+            _uaBox.LostFocus += (s, e) => Invalidate();
+            _uaBox.MouseWheel += (s, e) => WheelAt(e);
+            _uaBox.MouseEnter += (s, e) => { _hoverId = ""; };
+            _uaHost.Controls.Add(_uaBox);
+            _uaHost.MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) _uaBox.Focus(); };
+            _uaHost.MouseWheel += (s, e) => WheelAt(e);
+            _uaHost.Cursor = Cursors.IBeam;
+            Controls.Add(_uaHost);
+        }
+
+        private void OnDownloadSettingsChanged()
+        {
+            if (_loading) return;
+            _downloadUserAgent = _uaBox == null ? "" : (_uaBox.Text ?? "").Trim();
+            if (_downloader != null) _downloader.UserAgent = _downloadUserAgent;
+            Invalidate();
         }
 
         private void WheelAt(MouseEventArgs e)
@@ -471,6 +529,7 @@ namespace TbaLauncher
             var show = !_versionOpen && !_confirmOpen && !_inviteModalOpen;
             PositionOneInput(_serverHost, _serverBox, _cServerBox, show);
             PositionOneInput(_centralHost, _centralBox, _cCentralBox, show);
+            PositionOneInput(_uaHost, _uaBox, _cUaBox, show);
         }
 
         private void PositionOneInput(Panel host, TextBox box, Rectangle contentRect, bool show)
@@ -478,7 +537,7 @@ namespace TbaLauncher
             if (host == null || box == null) return;
             var r = ContentToScreen(contentRect);
             var fullyVisible = _leftViewport.Contains(r);
-            if (!show || !fullyVisible || _leftScroll == null)
+            if (!show || contentRect.Width <= 0 || contentRect.Height <= 0 || !fullyVisible || _leftScroll == null)
             {
                 if (host.Visible) host.Visible = false;
                 if (box.Visible) box.Visible = false;
@@ -625,7 +684,17 @@ namespace TbaLauncher
                 var advHint = "留空时默认使用官方 hub；私服邀请请填对应 TBA-hub 地址。";
                 _advHintH = Theme.WrapText(advHint, f12, w).Count * lh12;
                 _cAdvHint = new Rectangle(0, y, w, _advHintH);
-                y = _cAdvHint.Bottom + Theme.S(8);
+                y = _cAdvHint.Bottom + Theme.S(10);
+
+                _cUaCaption = new Rectangle(0, y, w, lh12);
+                y = _cUaCaption.Bottom + Theme.S(4);
+                _cUaBox = new Rectangle(0, y, w, Theme.S(32));
+                y = _cUaBox.Bottom + Theme.S(8);
+
+                var uaHint = "下载 User-Agent；留空表示不发送。默认 pan.baidu.com。";
+                _uaHintH = Theme.WrapText(uaHint, f12, w).Count * lh12;
+                _cUaHint = new Rectangle(0, y, w, _uaHintH);
+                y = _cUaHint.Bottom + Theme.S(8);
 
                 var regW = Math.Min(Theme.S(180), Math.Max(Theme.S(120), w - Theme.S(112)));
                 _cReg = new Rectangle(0, y, regW, Theme.S(36));
@@ -646,6 +715,10 @@ namespace TbaLauncher
                 _cAdvCaption = Rectangle.Empty;
                 _cCentralBox = Rectangle.Empty;
                 _cAdvHint = Rectangle.Empty;
+                _cUaCaption = Rectangle.Empty;
+                _cUaBox = Rectangle.Empty;
+                _cUaHint = Rectangle.Empty;
+                _uaHintH = 0;
                 _cReg = Rectangle.Empty;
                 _cUnreg = Rectangle.Empty;
                 _cInviteStatus = Rectangle.Empty;
@@ -1050,8 +1123,10 @@ namespace TbaLauncher
         {
             if (_serverBox != null) _serverBox.Visible = false;
             if (_centralBox != null) _centralBox.Visible = false;
+            if (_uaBox != null) _uaBox.Visible = false;
             if (_serverHost != null) _serverHost.Visible = false;
             if (_centralHost != null) _centralHost.Visible = false;
+            if (_uaHost != null) _uaHost.Visible = false;
         }
 
         private void CloseVersionOverlay()
@@ -1244,6 +1319,7 @@ namespace TbaLauncher
             _busy = value;
             if (_serverBox != null) _serverBox.ReadOnly = value;
             if (_centralBox != null) _centralBox.ReadOnly = value;
+            if (_uaBox != null) _uaBox.ReadOnly = value;
             if (value)
             {
                 _pressedId = "";

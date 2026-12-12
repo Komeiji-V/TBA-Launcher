@@ -1,6 +1,6 @@
 # TBA 启动器 .NET 版测试记录
 
-日期：2026-12-05
+日期：2026-12-12
 环境：Windows 11（10.0.26300）× 2560×1440 @100%，.NET Framework 4.8，
 用 WSL 里的 .NET SDK 9 交叉构建。
 
@@ -8,10 +8,123 @@
 
 - `dotnet build launcher_native.csproj -c Release`：**成功，0 warning / 0 error**。
 - `launcher_native\build.ps1`（Windows 无 SDK 时走 WSL）：**成功**。
-- 产物：`TBA_Launcher.exe`，173,056 字节，SHA256
-  `F150B628DE319C85E2D4514ACB1B51EF63130E706F1758CFF0266757E9F4939E`。
-- 使用透明无金边 B 方案（16/24/32/48/64/128/256 多尺寸）替换 `app.ico` 后重新构建，
-  四角 alpha=0，只保留红白阴阳玉和深色描边，0 warning / 0 error。
+- 产物：`TBA_Launcher.exe`，198,656 字节，SHA256
+  `27E55FE8B151A33CBCC56DFABE97A641D6285F592493960F7A55963598862B57`。
+- 版本：**0.1.3**；标题栏和文件版本均为 0.1.3。
+- 图标：透明无金边 B 方案（16/24/32/48/64/128/256 多尺寸），四角 alpha=0。
+
+## 2026-12-12 0.1.3：自定义 UA / 多线程下载
+
+### 自定义 UA
+
+- `launcher.json` 没有 `download_user_agent`：默认 `pan.baidu.com`；
+- 显式写空字符串：**不发送 User-Agent**；
+- 高级设置新增“下载 User-Agent”输入框，清空并保存即不发送；
+- 只影响 pck 下载，API 请求仍用默认；
+- 实测：
+  - 默认/自定义 `pan.baidu.com` 下载成功；
+  - `curl/8.5.0` → 403，提示 UA 必须为 `pan.baidu.com`；
+  - 空字符串 → 日志 `ua=<none>`，403，确认没有发送 UA。
+
+### 多线程下载
+
+- 默认 4 线程分段 Range 下载，单文件小于 8 MB 时仍走单线程；
+- 分段文件 `versions/<build>.pck.part.0..3`，元数据 `.part.meta` 记录
+  `mode=segmented`、段数、总大小、ETag/Last-Modified；
+- 下载中杀进程后重启：4 个分段各自 Range 续传，合并后 SHA-256 校验通过；
+- 实测真实 signed pck：4 段约 104 MB，4 秒左右完成（网络条件相关），
+  最终 hash `0517862a...b61b7d`；
+- 服务器不支持 Range 时自动回退单连接。
+
+## 历史：2026-12-12 下载层 / 本地 exe 校验
+
+### 结论
+
+下载层已支持网盘 UA、绝对/相对 URL、302 手动跟随、Range 断点续传、If-Range
+（ETag，取不到时回退 Last-Modified）、TLS 1.2 和错误分类。启动器不再请求
+`files.exe.url`，游戏启动前用签名清单的 exe sha256/size 校验本地文件；校验失败
+会弹窗拒绝启动，不会自动下载 exe。
+
+### 7 条验收结果
+
+1. **真实云链接下载 pck：通过**
+   - `https://cloud.komeijiv.cn/d/TBA-releases/TBA_demo_komeijiv_20261210-2026-1448598.pck`
+   - 302 → bjbgp01.baidupcs.com，UA `pan.baidu.com`
+   - `versions/20261210-2026-1448598.pck` = 104,629,880 字节
+   - SHA256 = `0517862a80ee7a5e35f702de083c2ae696bb1f5d9e06dc86e2f4ef3dc4b61b7d`
+   - `engine/` 副本哈希一致，版本文件写入 `20261210-2026-1448598`。
+
+2. **错误 UA：通过**
+   - `download_user_agent` 改成 `curl/8.5.0` 后，302 到网盘返回 403；
+   - 启动器显示/记录：`网盘拒绝下载：User-Agent 必须为 pan.baidu.com（当前 UA：curl/8.5.0）`；
+   - 没有静默重试，没有落盘 pck。
+
+3. **断点续传：通过**
+   - 下载到约 46 MB 时杀启动器，`.part` 保留；
+   - 重启后请求 Range，百度返回 **206**，最终文件 104,629,880 字节、哈希正确；
+   - UI 版本用 `If-Range: Last-Modified` 回退；独立下载器测试在首次 206 中拿到
+     `ETag: ae976cfd...`，重启日志确认发送 `If-Range: ae976cfd...`，仍为 206。
+
+4. **旧格式相对 URL：通过**
+   - mock 清单返回 `pck.url = /downloads/missing.pck`；
+   - 启动器解析为 `http://127.0.0.1:8765/downloads/missing.pck`，收到 404；
+   - 提示“下载链接已失效（HTTP 404），请联系服主更新清单。”，无崩溃。
+
+5. **目标 server 全流程：通过（服务端短暂 502，恢复后复测）**
+   - 测试期间 `tba-server.komeijiv.cn` 和 hub 曾分别返回 502 / 404，hub 升级到 0.2.0；
+   - 服务端恢复后复测：`signed=True`，signed payload 的 pck 是绝对云链接；
+   - 启动器 302 → 206 下载 104,629,880 字节 pck，SHA-256 校验通过；
+   - 点击开始游戏，真实 exe（c42eb5...）校验通过，游戏进程启动（pid=38256）；
+   - 故障期间另外用测试证书 + 本地签名 mock 跑过同样的 follow 检查、exe 校验和启动。
+
+6. **本地 exe 完整性：通过**
+   - 正常分发包：`exe verify ok cache=False`，游戏启动；
+   - 同一文件再次启动：`exe verify ok cache=True`，不重复算 109 MB 哈希；
+   - 改 1 个字节：弹窗“本地游戏程序校验失败（文件可能被替换或损坏）”，显示
+     期望/实际 SHA-256、路径、大小；拒绝启动；恢复 exe 后重新校验通过；
+   - 删除 exe：弹窗“缺少游戏程序”，明确使用完整分发包，未发出 exe 下载请求。
+
+7. **不请求 exe.url：通过**
+   - 代码只解析 `files.exe.sha256/size`，不保存/请求 exe.urls；
+   - 真实 signed payload 里 exe URL 已是
+     `https://cloud.komeijiv.cn/d/TBA-releases/TBA_demo_komeijiv_4.7.exe`，
+     但启动器日志只有 `/`、`/api/v1/client/latest`、`/builds/...`、`/policy`
+     和 pck 下载，没有请求该 exe URL；
+   - 本地签名 mock 的请求日志同样没有访问清单里的 fake exe URL。
+
+### 服务端字段/目录差异（未改服务端）
+
+- 测试期间 game server 502、hub 0.2.0 旧 `/builds/<build>`/`/policy` 404；
+  服务端恢复后均 200，真实 signed build 可用。这属于服务端瞬时状态，不是启动器问题。
+- 恢复后的 signed payload 使用绝对云 URL；game server `/api/v1/client/latest`
+  仍是旧结构（`exe.url`、`pck.url`），但 URL 已是绝对云地址；启动器忽略 exe.url。
+- 实际客户端目录是 `engine/`（G:\PC\TBA）；启动器只读取 `engine/`。
+- 百度 206 的 ETag 在 `response.Headers.ETag` 首次读不到，已增加 header 回退；
+  取不到时用 Last-Modified 作为 If-Range。独立测试确认最终可发送
+  `If-Range: ae976cfd...`。
+
+### 测试截图
+
+- 云下载完成：`screenshots/accept-download-done.png`
+- 真实 signed 下载/启动：`screenshots/accept-real-signed.png`
+- 0.1.3 主界面（UA 输入框）：`screenshots/accept-main-013.png`
+- 空 UA 403：`screenshots/accept-ua-empty.png`
+- 自定义 curl UA 403：`screenshots/accept-ua-curl.png`
+- 4 线程分段下载：`screenshots/accept-multithread.png`
+- 分段续传完成：`screenshots/accept-segment-resume.png`
+- 错误 UA 403：`screenshots/accept-ua-403.png`
+- 旧相对链接 404：`screenshots/accept-relative-404.png`
+- 续传中断点：`screenshots/accept-resume.png`
+- 本地签名 mock：`screenshots/accept-signed-mock.png`
+- exe 校验通过：`screenshots/accept-exe-pass.png`
+- exe 校验失败：`screenshots/accept-exe-fail.png`
+- exe 缺失：`screenshots/accept-exe-missing.png`
+- exe 缓存命中：`screenshots/accept-exe-cache.png`
+
+## 历史记录（2026-12-05）
+
+以下“本轮修改/实测项”为旧版本记录，保留作回归对照。
+
 
 ## 本轮修改
 

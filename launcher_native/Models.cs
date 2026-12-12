@@ -16,10 +16,12 @@ namespace TbaLauncher
         public bool Signed;
         public string Server = "";
         public string Build = "";
+        public string Engine = "";
         public string SecurityMin = "";
         public long BuildSeq;
         public readonly List<string> Revoked = new List<string>();
         public FileMeta Pck;
+        public FileMeta Exe;
     }
 
     internal sealed class LogEntry
