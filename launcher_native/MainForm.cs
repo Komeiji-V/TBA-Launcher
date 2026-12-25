@@ -20,7 +20,7 @@ namespace TbaLauncher
     /// </summary>
     internal sealed partial class MainForm : Form
     {
-        private const string LauncherVersion = "0.2.5";
+        private const string LauncherVersion = "0.2.6";
         private const string DefaultServer = "https://tba-server.komeijiv.cn";
         private const string DefaultCentral = "https://tba-hub.komeijiv.cn";
         private const string GamePrefix = "TBA_demo_komeijiv_";
@@ -45,6 +45,7 @@ namespace TbaLauncher
         private static string EngineVersionPath { get { return Path.Combine(EngineDir, "version.txt"); } }
         private static string EngineInstallPath { get { return Path.Combine(EngineDir, "install.json"); } }
         private static string EngineNamePath { get { return Path.Combine(EngineDir, "engine.txt"); } }
+        private static string GameLogPath { get { return Path.Combine(EngineDir, "game-start.log"); } }
         private static string VersionsDir { get { return Path.Combine(AppDir, "versions"); } }
         private static string NewsStatePath { get { return Path.Combine(AppDir, "news_state.json"); } }
         private string _engineName = "";
@@ -88,6 +89,12 @@ namespace TbaLauncher
         private long _exeCacheMtime;
         private string _exeCacheSha = "";
         private FileMeta _signedExeMeta;
+        private FileMeta _signedPckMeta;
+
+        // 启动监控：自己启动的游戏进程、是否运行中、启动时间。
+        private Process _gameProcess;
+        private bool _gameRunning;
+        private DateTime _gameStartedAt = DateTime.MinValue;
 
         // ------------------------------------------------------------ 缩放与布局
 
@@ -152,6 +159,7 @@ namespace TbaLauncher
         private string _confirmText = "";
         private string _confirmOkLabel = "确定";
         private string _confirmCancelLabel = "取消";
+        private bool _confirmShowCancel = true;
         private Action _confirmAction;
         private Action _confirmCancelAction;
         private Action _confirmCloseAction;
@@ -322,8 +330,10 @@ namespace TbaLauncher
             LoadEngineIdentity();
             MigrateLayout();
             var installedInfo = ReadInstallInfo();
-            if (installedInfo != null && installedInfo.ExeSha256.Length == 64 && installedInfo.ExeSize > 0)
+            if (installedInfo != null && IsSha256Hex(installedInfo.ExeSha256) && installedInfo.ExeSize > 0)
                 _signedExeMeta = new FileMeta { Sha256 = installedInfo.ExeSha256, Size = installedInfo.ExeSize };
+            if (installedInfo != null && IsSha256Hex(installedInfo.PckSha256) && installedInfo.PckSize > 0)
+                _signedPckMeta = new FileMeta { Sha256 = installedInfo.PckSha256, Size = installedInfo.PckSize };
             LoadSettingsToUi();
             _downloader = new FileDownloader(
                 msg => Log(msg, Theme.Muted),
@@ -762,7 +772,7 @@ namespace TbaLauncher
             _hits.Clear();
             if (_confirmOpen)
             {
-                AddHit("confirmCancel", _confirmCancel, true);
+                if (_confirmShowCancel) AddHit("confirmCancel", _confirmCancel, true);
                 AddHit("confirmOk", _confirmOk, true);
                 return;
             }
@@ -795,7 +805,8 @@ namespace TbaLauncher
             AddHit("news", _newsBtn, true);
             AddHit("exit", _exitBtn, true);
             AddHit("check", _checkBtn, !_busy);
-            AddHit("play", _playBtn, !_busy && File.Exists(EngineExePath) && File.Exists(EnginePckPath));
+            // 开始游戏是否可用只由 busy/运行状态决定；文件缺失/损坏时允许点击并给出明确诊断。
+            AddHit("play", _playBtn, !_busy && !_gameRunning && _gamePid == 0);
             AddHit("save", _saveRect, !_busy);
 
             var editEnabled = !_busy;
@@ -1076,7 +1087,8 @@ namespace TbaLauncher
 
         private void ShowConfirm(string title, string text, string okLabel, Action action)
         {
-            ShowConfirm(title, text, okLabel, action, "取消", null, null);
+            // 纯提示（没有确认动作）不显示“取消”，只留一个“知道了/确定”。
+            ShowConfirm(title, text, okLabel, action, action == null ? "" : "取消", null, null);
         }
 
         private void ShowConfirm(string title, string text, string okLabel, Action action,
@@ -1085,7 +1097,8 @@ namespace TbaLauncher
             _confirmTitle = title;
             _confirmText = text;
             _confirmOkLabel = okLabel;
-            _confirmCancelLabel = string.IsNullOrEmpty(cancelLabel) ? "取消" : cancelLabel;
+            _confirmShowCancel = !string.IsNullOrEmpty(cancelLabel);
+            _confirmCancelLabel = _confirmShowCancel ? cancelLabel : "取消";
             _confirmAction = action;
             _confirmCancelAction = cancelAction;
             _confirmCloseAction = closeAction;
@@ -1105,6 +1118,7 @@ namespace TbaLauncher
             _confirmCancelAction = null;
             _confirmCloseAction = null;
             _confirmCancelLabel = "取消";
+            _confirmShowCancel = true;
             _newsPopupOpen = false;
             PositionInputBoxes();
             BuildHits();

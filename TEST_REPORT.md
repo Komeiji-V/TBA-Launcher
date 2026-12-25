@@ -1,5 +1,92 @@
 # TBA 启动器 .NET 版测试记录
 
+## 0.2.6（2026-12-26）
+
+这一版是在 0.2.5（`93c918d`）的基础上改的。`MainForm.cs` 的 `LauncherVersion` 和 csproj 的版本一起升到 0.2.6，`FileVersion` 为 0.2.6.0。三通道协议、默认 hub/server，以及 HubRelease、UpdateLogic、DeltaPatch、SelfUpdate、Downloader、NewsService 和证书加载都没有动。
+
+### 改了什么
+
+- 新增 `_signedPckMeta`。启动时在 `MigrateLayout` 之后从 `install.json` 的 `pck_sha256`、`pck_size` 读取；更新安装完、切换版本后，跟 `_signedExeMeta` 一起换成新值，同时清掉旧的哈希缓存。
+- `PlayAsync` 在启动引擎前先校验 exe，再校验 PCK。PCK 的期望值先看 `_signedPckMeta`，没有再看 `install.json`；两边都拿不到有效值就不启动，提示“无法获取游戏数据校验信息，请先点‘检查更新 / 下载更新’或重新下载完整客户端。”
+- 校验按“文件在不在、大小对不对、完整算一遍 SHA-256”的顺序来，哈希放在 `Task.Run` 里算，算完还会确认大小和修改时间没有变。exe 仍按路径、大小和修改时间缓存结果；PCK 每次启动都重新计算，不走缓存。失败时弹窗列出期望和实际的 SHA-256、大小，日志写 `pck verify failed ...`，不会设置 `_gamePid`，也不会出现“游戏已启动”。
+- `EnsureInstalledMetadata` 以前发现 `install.json` 和当前文件的 build 或大小对不上，就会用当前文件重算哈希写回去，结果损坏的 PCK 反而被当成了期望值。现在 `install.json` 里四项（`exe_sha256`、`pck_sha256` 为 64 位十六进制，两个 size 大于 0）都有效时直接保留。只有旧目录或手工包缺这些字段时，才按当前文件建立基线，日志里记一条 `install metadata baseline（TOFU），非签名校验`。exe 和 PCK 都按这个规则处理。
+- 启动参数改为 `--verbose --log-file game-start.log`；有邀请时邀请参数仍放在 `--` 后面。启动前会删掉上一次的 `engine/game-start.log`。
+- 2.5 秒内退出，不管退出码是不是 0，都算启动失败。`HandleEarlyGameExit` 会把退出码、日志路径和日志最后 20 行写进 `launcher.log`，弹窗里也会显示，并提示查看日志或联系服主。
+- 超过 2.5 秒还在运行，才记“游戏已启动”，然后用后台任务等待进程退出。退出后清掉 `_gamePid` 和 `_gameRunning`，界面显示“游戏已退出（exit code X）”，日志记运行时长，按钮恢复成“开始游戏”。如果启动后 10 秒内就退出，会把 `game-start.log` 的末尾附到 `launcher.log`；没有其他弹层挡着的话也会弹个提示。
+- 游戏运行期间按钮显示“游戏运行中”并且不可点。文件缺失或损坏时按钮仍然能点，这样点下去能看到具体失败原因，而不是只有一个灰色的按钮。`KillGame` 主动结束的进程（比如邀请重开）不会被当成异常退出。
+
+### 复查时修掉的几处
+
+- `IsGameRunning` 会检查外部启动的游戏进程，并把 `_gameRunning` 置为 true，但 0.2.6 第一版没有定时刷新。外部启动的游戏关掉后，按钮就会一直停在“游戏运行中”。现在 `PollPendingInvite` 的每秒定时器里会刷新一次运行状态。实测：先直接启动 `TBA_demo_komeijiv_4.7.exe`，启动器按钮变成“游戏运行中”；外部进程结束后约 1 秒，按钮回到“开始游戏”，再点可以正常启动。
+- 纯提示的确认弹窗以前也带一个“取消”按钮，因为 `ShowConfirm` 的四参数重载默认传了“取消”。现在没有确认动作（`action == null`）的提示只保留一个“知道了”。删除旧版本这类需要确认的弹窗不变。
+- 删掉了失败弹窗里重复的说明。原来标题下写一句“本地游戏数据校验失败（文件可能下载不完整或已损坏）”，下面“原因”里再写一遍，结尾再劝一遍重新下载。现在只列文件、期望/实际 SHA-256、期望/实际大小和一行校验结果，最后提一句重新下载。
+
+### 最终构建
+
+Windows 这边的 dotnet 只有 runtime，没有 SDK，所以用 `launcher_native\build.ps1` 的 WSL Ubuntu-26.04 分支（把 `C:\Program Files\dotnet\` 临时从 PATH 里去掉，让脚本走到 `$HOME/tools/dotnet`）。结果是 Build succeeded，0 Warning，0 Error。
+
+- `launcher_native\build\TBA_Launcher.exe` 和 `dist\TBA_Launcher.exe`：269,824 字节，SHA-256 `339C14139CC90409A985CE19468FAA1D1055153B41BAD45DB7BA85975233199B`。
+- `FileVersion` 0.2.6.0，`ProductVersion` 0.2.6，窗口标题“TBA 启动器 0.2.6”。
+- 用 Windows PowerShell 5.1 的 `ReflectionOnlyLoadFrom` 看最终 exe 的资源，只有 `TbaLauncher.app.ico` 和 `TBA_release.cer`；证书 1002 字节，SHA-256 `b7aab040b5a0ead37101f4c79050ef0dc03a658764a1b063f1d57c0badd07192`。`dist\TBA_release.cer` 没有变。
+
+下面这些功能测试大多是在 0.2.6 第一版构建（SHA-256 `270696A5D87C1F76E927E48BEBF76CDA6B45F3EB0CFD55F6B68D047487109596`）上跑的。之后只改了弹窗按钮、文案和运行状态刷新，重新构建成最终版，又用最终 exe 重跑了 PCK 损坏、exit0 早退、正常启动三个场景，结果一致。
+
+### 测试环境
+
+- 测试目录 `test-026` / `test-026b` 都是临时的，已经删掉。
+- 伪引擎是用 `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` 编译的小程序（5000 多字节），运行时把参数写进 `engine\fake-engine-started.txt`，往当前目录写 `game-start.log`，再按 `engine\mode.txt` 选择立即以 exit0 或 exit3 退出，或者睡若干毫秒后退出。每个测试 app 都是独立目录，放入 0.2.6 exe、伪引擎、测试 PCK 和对应的 `install.json`。
+- 真实引擎测试是先把 `G:\PC\TBA\engine`（exe 109,160,448 字节，PCK 106,939,620 字节，SHA-256 分别是 `c42eb5d1...09f95c` 和 `1aa3a731...e6b5`）只读复制到隔离目录，再做测试。`G:\PC\TBA` 本身没有改动。
+
+### PCK 校验
+
+有效 PCK 和 exe 校验都能通过，日志是 `exe verify ok ...`、`pck verify ok sha=... size=200000`，随后引擎启动，2.5 秒后写“游戏已启动：pid=...”。
+
+PCK 缺失时日志里有 `pck verify failed missing=True ... actual_size=0 reason=缺少游戏数据。`，弹窗标题是“缺少游戏数据”，伪引擎没有启动，也没有生成 `fake-engine-started.txt` 或 `game-start.log`。
+
+PCK 从 200000 字节截到 199000 字节时，`pck verify failed ... expected_size=200000 actual_size=199000 reason=游戏数据大小不符。`，没有启动。
+
+把 PCK 中间 64 个字节改坏、但保持 200000 字节时，`pck verify failed ... actual=430c1a9f...eca0 expected_size=200000 actual_size=200000 reason=游戏数据 SHA-256 不一致。`，没有启动。弹窗里有期望和实际的 SHA-256 以及大小。
+
+还有一种情况是既没有 `_signedPckMeta`，`install.json` 里也没有可用的 PCK 信息（比如只有 exe、没有 install.json 的手工目录）。这时日志是 `pck verify failed: no expected metadata`，弹窗提示无法获取游戏数据校验信息，没有启动。
+
+远端最新版本和本地安装不一致的情况也验证过。用 production 0.2.6 对真实 hub 检查，日志里 `ready hub build=20261225-0747-5fecf79 ... pck_update=True engine_update=True launcher_update=True`，远端 PCK 是 106,939,620 字节，而测试 app 的 `install.json` 期望的是自建的 200000 字节 PCK。点“开始游戏”后仍按本地的 `install.json` 校验通过（`pck verify ok sha=168dd0f2...cf size=200000`），伪引擎正常启动。换成嵌 mock 证书的测试构建加 mock hub 也是一样。
+
+### install.json 的期望值
+
+把有效 app 的 PCK 截到 150000 字节后重启 0.2.6：重启前后 `install.json` 的 SHA-256 一样，里面仍是原始的 `pck_sha256`（`168dd0f2...cf`）和 `pck_size=200000`，日志里没有 baseline 行。点开始游戏后 `pck verify failed ... expected_size=200000 actual_size=150000`，没有启动。
+
+把 exe 追加 8 个字节（5632 变 5640）后重启：`install.json` 里的 `exe_size=5632` 也没有被改掉，点开始游戏报 `exe verify failed ... expected_size=5632 actual_size=5640`。
+
+删掉 install.json（模拟没有基线的旧目录）再启动，会重新生成 `install.json`，四项取当前文件的实际值；`launcher.log` 有两条 `install metadata baseline（TOFU），非签名校验`。之后点开始游戏校验通过并启动。
+
+真实客户端复制的目录也试了：把 106,939,620 字节的 PCK 截到 106,938,620 字节，重启 0.2.6。`install.json` 没变，点开始游戏马上报 `pck verify failed ... expected_size=106939620 actual_size=106938620`，没有启动真实引擎。清空后的 launcher.log 里只有 `pck verify failed` 和 `FAIL`，没有“游戏已启动”，也没有 TBA_demo 进程。
+
+### 启动参数和退出
+
+- 伪引擎 `exit0`：`game exited early: pid=... exit=0 elapsed=0.3s log=...\engine\game-start.log`。launcher.log 带上了日志末尾两行，后面是 `FAIL: 游戏启动后立即退出（exit code 0）。请查看 engine\game-start.log 或联系服主。` 弹窗标题“游戏启动失败”，显示退出码、运行时间、日志路径和最后几行，没有“游戏已启动”。
+- 伪引擎 `exit3`：同样判失败，显示 `exit code 3`，日志末尾有 `[fake] fatal`。
+- 强制 `sleep:16000:0`：2.5 秒后界面按钮变成“游戏运行中”，16.5 秒后自然退出，日志有 `game exited: pid=... exit=0 elapsed=16.5s`，界面显示“游戏已退出：exit code 0（运行 16.5 秒）”，按钮恢复。跑过 10 秒的退出不会弹快速退出提示。
+- 强制 `sleep:6500:0`：6.9 秒后退出，launcher.log 追加了 game-start.log 的末尾，界面弹“游戏已退出”，附退出码和日志，按钮恢复。
+- 邀请：在 8890 端口起了一个只回 `/api/v1/rooms/testroom` 的本地 mock，再用 `tba://join?room=testroom` 启动。伪引擎收到的参数是 `--verbose --log-file game-start.log -- --invite-room=testroom --server=http://127.0.0.1:8890`（.NET 把命令行的引号去掉了）；日志里的命令行是 `... --server="http://127.0.0.1:8890"`。`engine\game-start.log` 正常生成。
+- 真实引擎：用 production 0.2.6 启动复制过来的真实客户端，`exe verify ok ... c42eb5d1...`、`pck verify ok sha=1aa3a731...e6b5 size=106939620`，随后 `游戏已启动：pid=32572（存活超过 2.5 秒）`。Godot 进程存活，窗口标题“TBA 重制 demo”，Responding 为 True；`engine\game-start.log` 开头是 `Godot Engine v4.7.stable.official.5b4e0cb0 - https://godotengine.org`。这时启动器按钮是“游戏运行中”。向游戏窗口发 `WM_CLOSE` 后进程退出，`launcher.log` 记录 `game exited: pid=32572 exit=0 elapsed=34.0s`，界面显示“游戏已退出：exit code 0（运行 34.0 秒）”和状态“游戏已退出（exit code 0）”，按钮恢复成“开始游戏”。
+
+### 回归
+
+- 真实 hub：production 0.2.6 对 `https://tba-hub.komeijiv.cn` 检查成功，日志里 `hub release build=20261225-0747-5fecf79 ... launcher_version=0.2.5 launcher_seq=202612251325 ... policy_seq=202612250747`，`ready hub ... patches=0`。`/pck/latest`、`/policy`、`/launcher/latest`、`/engine/latest?engine=4.7` 都能验签解析。真实 hub 目前还没有 0.2.6 的 launcher 清单，`patches` 也是空的。
+- mock 构建：把最终源码复制到 `test-026\src-mock`，只把 `TBA_release.cer` 换成 `test-artifacts\mock\TBA_release.cer`，用 WSL dotnet 编译通过。产物 269,824 字节，SHA-256 `1EB1822107E69DDDF76DDB24800309ED1C9EAECB650DDFEC1AAE2564CDE5CA47`。对 `mock_hub_v2.py --launcher` 的检查成功，日志 `hub release build=20261225-1200-mock ... launcher=True launcher_version=0.2.3-mock ... patches=0`，三个组件都识别为需要更新。测试构建里嵌的是 mock 证书，发布 exe 里没有。
+- mock 自更新：在上面这个测试构建里点“下载更新”，mock hub 的 launcher、exe、PCK 都下载成功，`self-update helper started`，之后 `launcher-update.log` 记 `self-update ok`。新 exe 的 SHA-256 变成 mock hub 的 launcher 资产 `4AF92D9BD0AFA593064482B4A05424D388B314246836DD9EEB50B090D2F2E133`，`update/` 清空，`engine/install.json` 更新成新 build 和 engine_id/engine_seq。新进程是 0.2.2 的 production 内置证书，对 mock 签名的 hub 报签名校验失败，说明 mock 证书没进新 exe。SelfUpdate.cs 没改过，这里只是确认下载、安装、helper 替换这条链路还能走通。
+- 版本切换：在 fake app 的 `versions/` 里放了一个旧版本的 `20261224-0000-old`（150,000 字节 PCK、同伪引擎、对应的 `.json`）。通过界面“版本管理”点“使用”后，`engine/` 换成旧版本的文件，`install.json` 写进旧版本的期望值（`pck_size=150000`，`pck_sha256=36bee7bb...85fd2`）。重启 0.2.6 后点开始游戏，`pck verify ok sha=36bee7bb...85fd2 size=150000`，伪引擎启动。
+- 公告：production 0.2.6 加 `news_mock.py` 的本地 mock，仍然会弹“新公告”窗口，Markdown、滚动条、原生深色标题栏都正常。
+- 补丁选择和解码这次没有重跑。`DeltaPatch.cs`、`UpdateLogic.cs` 相对 0.2.5 没有改动，真实 hub 的 `patches` 是空的，mock hub 也是 `[]`，手上没有现成的补丁资产。之前 0.2.5 的 141 项纯逻辑 harness 记录还在下面，可以对照。
+- 0.2.1 时的 `test-artifacts/launcher-test-net9` 纯逻辑 harness 当前 Windows 副本里没有这个工程，这次没有重跑。
+
+### 没做和要注意的
+
+- 没有生成或签署 0.2.6 的 launcher 清单，没有上传 OSS、发布 Hub，也没有 git push。PCK、引擎、Hub、服务端和签名脚本都没改。
+- 真实 hub 上的 launcher 记录还是 0.2.5。真正的 0.2.5 升 0.2.6 自更新要等清单发布后再测，这次只做了 mock 回归。
+- TOFU 基线只用于缺 `install.json` 的旧目录和手工包，它不是签名校验；建立之后就以这份值作为启动检查的期望值。
+- 直接双击引擎 exe 仍然不经过启动器的 PCK 校验，也没有这些失败提示。文档里已经建议从启动器进入游戏。
+
 ## 0.2.5（2026-12-25，公告窗口原生深色标题栏 + 圆角按钮修复）
 
 - 用户反馈：0.2.4 公告“查看全部”按钮四角残留底色，且希望公告使用与主启动器一致的原生

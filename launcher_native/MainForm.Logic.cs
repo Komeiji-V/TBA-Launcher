@@ -369,6 +369,11 @@ namespace TbaLauncher
                 _engineName = engine;
                 _exeCachePath = "";
                 _localHashes.Clear();
+                // 当前已安装 build 的期望值（来自刚校验过的下载文件/清单）。
+                _signedExeMeta = IsSha256Hex(exeSha)
+                    ? new FileMeta { Sha256 = exeSha.ToLowerInvariant(), Size = exeSize } : null;
+                _signedPckMeta = IsSha256Hex(pckSha)
+                    ? new FileMeta { Sha256 = pckSha.ToLowerInvariant(), Size = pckSize } : null;
                 return true;
             }
             catch (Exception ex)
@@ -653,12 +658,31 @@ namespace TbaLauncher
             return seq;
         }
 
+        private static bool IsSha256Hex(string value)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length != 64) return false;
+            foreach (var c in value)
+            {
+                var hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!hex) return false;
+            }
+            return true;
+        }
+
         private void EnsureInstalledMetadata()
         {
             try
             {
                 if (!File.Exists(EngineExePath) || !File.Exists(EnginePckPath)) return;
-                var build = ReadActiveBuild();
+                var old = ReadInstallInfo();
+                var exeOk = old != null && IsSha256Hex(old.ExeSha256) && old.ExeSize > 0;
+                var pckOk = old != null && IsSha256Hex(old.PckSha256) && old.PckSize > 0;
+                // 安装时写下的期望值（exe 和 PCK 都齐全）是校验依据，绝不能用当前
+                // （可能已被截断/损坏）的文件重算覆盖。文件与期望不符时留给启动前校验
+                // 报错，提示检查更新或切换版本。
+                if (exeOk && pckOk) return;
+
+                var build = old != null && old.Build != "" ? old.Build : ReadActiveBuild();
                 if (build == "")
                 {
                     build = InferActiveBuild();
@@ -667,23 +691,35 @@ namespace TbaLauncher
                 }
                 var exeInfo = new FileInfo(EngineExePath);
                 var pckInfo = new FileInfo(EnginePckPath);
-                var old = ReadInstallInfo();
-                if (old != null && old.Build == build && old.Engine == _engineName &&
-                    old.ExeSize == exeInfo.Length && old.PckSize == pckInfo.Length &&
-                    old.ExeSha256.Length == 64 && old.PckSha256.Length == 64)
-                    return;
-                var info = new EngineInstallInfo
+                var info = old ?? new EngineInstallInfo
                 {
                     Build = build,
                     Engine = _engineName,
-                    BuildSeq = LocalHighWaterSeq(),
-                    ExeSha256 = HashFile(EngineExePath),
-                    PckSha256 = HashFile(EnginePckPath),
-                    ExeSize = exeInfo.Length,
-                    PckSize = pckInfo.Length
+                    BuildSeq = LocalHighWaterSeq()
                 };
-                if (info.ExeSha256.Length == 64 && info.PckSha256.Length == 64)
-                    SaveInstallInfo(info);
+                if (info.Engine == "") info.Engine = _engineName;
+                if (info.Build == "") info.Build = build;
+
+                // 只有缺失/不完整的旧字段才用当前文件建立基线（TOFU，非签名校验）。
+                if (!exeOk)
+                {
+                    var exeSha = HashFile(EngineExePath);
+                    if (!IsSha256Hex(exeSha)) { DebugLog("install metadata baseline exe failed: hash error"); return; }
+                    info.ExeSha256 = exeSha;
+                    info.ExeSize = exeInfo.Length;
+                    DebugLog("install metadata baseline（TOFU），非签名校验：exe sha256=" + exeSha +
+                             " size=" + info.ExeSize + " build=" + info.Build);
+                }
+                if (!pckOk)
+                {
+                    var pckSha = HashFile(EnginePckPath);
+                    if (!IsSha256Hex(pckSha)) { DebugLog("install metadata baseline pck failed: hash error"); return; }
+                    info.PckSha256 = pckSha;
+                    info.PckSize = pckInfo.Length;
+                    DebugLog("install metadata baseline（TOFU），非签名校验：pck sha256=" + pckSha +
+                             " size=" + info.PckSize + " build=" + info.Build);
+                }
+                SaveInstallInfo(info);
             }
             catch (Exception ex) { DebugLog("install metadata: " + ex.Message); }
         }
@@ -755,6 +791,9 @@ namespace TbaLauncher
                 }
                 var exeSha = info != null && info.ExeSha256.Length == 64 ? info.ExeSha256 : HashFile(exeSource);
                 var pckSha = info != null && info.PckSha256.Length == 64 ? info.PckSha256 : HashFile(entry.Path);
+                var expectedExeSize = info != null && info.ExeSize > 0 ? info.ExeSize : new FileInfo(exeSource).Length;
+                var expectedPckSize = info != null && info.PckSize > 0 ? info.PckSize
+                    : (entry.Size > 0 ? entry.Size : new FileInfo(entry.Path).Length);
                 var seq = info == null ? 0 : info.BuildSeq;
                 var engineId = info == null ? "" : info.EngineId;
                 var engineSeq = info == null ? 0 : info.EngineSeq;
@@ -776,9 +815,14 @@ namespace TbaLauncher
                     };
                     SaveVersionInfo(info);
                 }
-                _signedExeMeta = exeSha.Length == 64
-                    ? new FileMeta { Sha256 = exeSha, Size = new FileInfo(exeSource).Length }
+                _signedExeMeta = IsSha256Hex(exeSha)
+                    ? new FileMeta { Sha256 = exeSha.ToLowerInvariant(), Size = expectedExeSize }
                     : null;
+                _signedPckMeta = IsSha256Hex(pckSha)
+                    ? new FileMeta { Sha256 = pckSha.ToLowerInvariant(), Size = expectedPckSize }
+                    : null;
+                _exeCachePath = "";
+                _localHashes.Clear();
                 WriteActiveBuild(build);
                 RefreshCurrentVersion();
                 ApplyUpdateState(ComputeNeedsUpdate());
@@ -1186,6 +1230,9 @@ namespace TbaLauncher
                         return;
                     }
                     _signedExeMeta = plan.Exe;
+                    _signedPckMeta = plan.Pck;
+                    _exeCachePath = "";
+                    _localHashes.Clear();
                     _activeBuild = build;
                     _serverBuild = build;
                     Log("已切换游戏文件：" + build + "（engine " + plan.Engine +
@@ -1526,47 +1573,74 @@ namespace TbaLauncher
             public string Reason = "";
         }
 
-        private async Task<ExeCheckResult> VerifyEngineExeAsync(FileMeta expected)
+        /// <summary>当前已安装 exe 的期望值：_signedExeMeta 优先，install.json 兜底。</summary>
+        private FileMeta GetExpectedExeMeta()
+        {
+            if (_signedExeMeta != null && IsSha256Hex(_signedExeMeta.Sha256) && _signedExeMeta.Size > 0)
+                return _signedExeMeta;
+            var inst = ReadInstallInfo();
+            if (inst != null && IsSha256Hex(inst.ExeSha256) && inst.ExeSize > 0)
+                return new FileMeta { Sha256 = inst.ExeSha256.ToLowerInvariant(), Size = inst.ExeSize };
+            return null;
+        }
+
+        /// <summary>当前已安装 PCK 的期望值：_signedPckMeta 优先，install.json 兜底。</summary>
+        private FileMeta GetExpectedPckMeta()
+        {
+            if (_signedPckMeta != null && IsSha256Hex(_signedPckMeta.Sha256) && _signedPckMeta.Size > 0)
+                return _signedPckMeta;
+            var inst = ReadInstallInfo();
+            if (inst != null && IsSha256Hex(inst.PckSha256) && inst.PckSize > 0)
+                return new FileMeta { Sha256 = inst.PckSha256.ToLowerInvariant(), Size = inst.PckSize };
+            return null;
+        }
+
+        /// <summary>
+        /// 启动前本地文件校验：存在性 → 大小 → 完整 SHA-256。
+        /// allowCache 仅用于 exe（按 路径+大小+mtime 缓存）；PCK 每次都完整计算。
+        /// </summary>
+        private async Task<ExeCheckResult> VerifyLocalFileAsync(string path, FileMeta expected, string label,
+            string checkingStatus, bool allowCache)
         {
             var result = new ExeCheckResult
             {
-                Path = EngineExePath,
-                Expected = expected == null ? "" : expected.Sha256,
+                Path = path,
+                Expected = expected == null ? "" : (expected.Sha256 ?? ""),
                 ExpectedSize = expected == null ? 0 : expected.Size
             };
-            if (expected == null || expected.Sha256.Length != 64)
+            if (expected == null || !IsSha256Hex(expected.Sha256) || expected.Size <= 0)
             {
-                result.Reason = "签名清单缺少游戏程序校验信息。";
+                result.Reason = label + "校验信息不完整。";
                 return result;
             }
 
             FileInfo before;
             try
             {
-                before = new FileInfo(EngineExePath);
+                before = new FileInfo(path);
                 if (!before.Exists)
                 {
                     result.Missing = true;
-                    result.Reason = "缺少游戏程序，请使用完整分发包。";
+                    result.Reason = "缺少" + label + "。";
                     return result;
                 }
             }
             catch (Exception ex)
             {
-                result.Reason = "无法读取游戏程序：" + ex.Message;
+                result.Reason = "无法读取" + label + "：" + ex.Message;
                 return result;
             }
 
             result.ActualSize = before.Length;
-            if (expected.Size > 0 && before.Length != expected.Size)
+            if (before.Length != expected.Size)
             {
                 result.Actual = "未计算（文件大小不符）";
-                result.Reason = "本地游戏程序校验失败（文件可能被替换或损坏）。";
+                result.Reason = label + "大小不符。";
                 return result;
             }
 
             var mtime = before.LastWriteTimeUtc.Ticks;
-            if (_exeCachePath.Equals(EngineExePath, StringComparison.OrdinalIgnoreCase) &&
+            if (allowCache && _exeCachePath.Equals(path, StringComparison.OrdinalIgnoreCase) &&
                 _exeCacheSize == before.Length && _exeCacheMtime == mtime &&
                 string.Equals(_exeCacheSha, expected.Sha256, StringComparison.OrdinalIgnoreCase))
             {
@@ -1576,46 +1650,62 @@ namespace TbaLauncher
                 return result;
             }
 
-            SetStatus("正在校验本地游戏程序…", Theme.Accent);
-            Log("正在校验本地游戏程序…", Theme.Muted);
-            var actual = await Task.Run(() => HashFile(EngineExePath));
+            SetStatus(checkingStatus, Theme.Accent);
+            Log("正在校验" + label + "…", Theme.Muted);
+            var actual = await Task.Run(() => HashFile(path));
             if (_closing) return result;
 
             FileInfo after;
-            try { after = new FileInfo(EngineExePath); }
+            try { after = new FileInfo(path); }
             catch (Exception ex)
             {
-                result.Reason = "无法读取游戏程序：" + ex.Message;
+                result.Reason = "无法读取" + label + "：" + ex.Message;
                 return result;
             }
             if (!after.Exists)
             {
                 result.Missing = true;
-                result.Reason = "缺少游戏程序，请使用完整分发包。";
+                result.Reason = "缺少" + label + "。";
                 return result;
             }
             result.ActualSize = after.Length;
             if (after.Length != before.Length || after.LastWriteTimeUtc.Ticks != mtime)
             {
                 result.Actual = string.IsNullOrEmpty(actual) ? "无法计算" : actual;
-                result.Reason = "本地游戏程序校验失败（文件在校验过程中发生变化）。";
+                result.Reason = label + "在校验过程中发生变化，请重试。";
                 return result;
             }
 
             result.Actual = string.IsNullOrEmpty(actual) ? "无法计算" : actual;
             if (actual.Length != 64 || !string.Equals(actual, expected.Sha256, StringComparison.OrdinalIgnoreCase))
             {
-                result.Reason = "本地游戏程序校验失败（文件可能被替换或损坏）。";
+                result.Reason = label + " SHA-256 不一致。";
                 return result;
             }
 
-            _exeCachePath = EngineExePath;
-            _exeCacheSize = after.Length;
-            _exeCacheMtime = mtime;
-            _exeCacheSha = actual;
+            if (allowCache)
+            {
+                _exeCachePath = path;
+                _exeCacheSize = after.Length;
+                _exeCacheMtime = mtime;
+                _exeCacheSha = actual;
+            }
             result.Ok = true;
             result.Actual = actual;
             return result;
+        }
+
+        private Task<ExeCheckResult> VerifyEngineExeAsync(FileMeta expected)
+        {
+            return VerifyLocalFileAsync(EngineExePath, expected, "游戏程序",
+                "正在校验本地游戏程序…", true);
+        }
+
+        private Task<ExeCheckResult> VerifyEnginePckAsync(FileMeta expected)
+        {
+            // 游戏数据每次启动前都完整计算 SHA-256，不做缓存/仅大小的捷径。
+            return VerifyLocalFileAsync(EnginePckPath, expected, "游戏数据",
+                "正在校验游戏数据…", false);
         }
 
         private void ShowExeCheckFailure(ExeCheckResult check)
@@ -1645,6 +1735,30 @@ namespace TbaLauncher
                 sb.ToString().TrimEnd(), "知道了", null);
         }
 
+        private void ShowPckCheckFailure(ExeCheckResult check)
+        {
+            var sb = new StringBuilder();
+            if (check.Missing)
+            {
+                sb.AppendLine("engine/ 里没有找到游戏数据：");
+                sb.AppendLine(check.Path);
+                sb.AppendLine();
+                sb.AppendLine("请点“检查更新 / 下载更新”重新下载；也可以放入完整客户端。");
+            }
+            else
+            {
+                sb.AppendLine("文件：" + check.Path);
+                sb.AppendLine("期望 SHA-256：" + check.Expected);
+                sb.AppendLine("实际 SHA-256：" + (string.IsNullOrEmpty(check.Actual) ? "无法计算" : check.Actual));
+                sb.AppendLine("大小：期望 " + check.ExpectedSize + " 字节，实际 " + check.ActualSize + " 字节");
+                if (!string.IsNullOrEmpty(check.Reason)) sb.AppendLine("校验结果：" + check.Reason);
+                sb.AppendLine();
+                sb.AppendLine("游戏数据可能没有下载完整，或者已经损坏。请点“检查更新 / 下载更新”重新下载，不要只替换 PCK 或手动拼文件。");
+            }
+            ShowConfirm(check.Missing ? "缺少游戏数据" : "本地游戏数据校验失败",
+                sb.ToString().TrimEnd(), "知道了", null);
+        }
+
         private async Task PlayAsync(string inviteRoom, string inviteServer)
         {
             if (_busy) return;
@@ -1668,19 +1782,16 @@ namespace TbaLauncher
                 ShowExeCheckFailure(missing);
                 return;
             }
-            if (!File.Exists(EnginePckPath))
-            {
-                Fail("engine/ 里缺少游戏数据 pck。请先点“检查更新”，或放入完整客户端。");
-                return;
-            }
             SetBusy(true);
             SetStatus("准备中…", Theme.Accent);
             try
             {
-                var expectedExe = _signedExeMeta;
+                // 1) 游戏程序 exe 校验（当前已安装版本的期望值）。
+                var expectedExe = GetExpectedExeMeta();
                 if (expectedExe != null)
                 {
                     var check = await VerifyEngineExeAsync(expectedExe);
+                    if (_closing) return;
                     if (!check.Ok)
                     {
                         DebugLog("exe verify failed missing=" + check.Missing + " expected=" + check.Expected +
@@ -1690,7 +1801,8 @@ namespace TbaLauncher
                         ShowExeCheckFailure(check);
                         return;
                     }
-                    DebugLog("exe verify ok cache=" + check.CacheHit + " sha=" + check.Actual + " path=" + check.Path);
+                    DebugLog("exe verify ok cache=" + check.CacheHit + " sha=" + check.Actual +
+                             " size=" + check.ActualSize + " path=" + check.Path);
                     if (check.CacheHit) Log("本地游戏程序校验通过（缓存）。", Theme.Muted);
                     else Log("本地游戏程序校验通过：sha256=" + check.Actual, Theme.Muted);
                 }
@@ -1699,12 +1811,40 @@ namespace TbaLauncher
                     Log("未获取签名清单，无法校验本地游戏程序。", Theme.Accent);
                 }
 
+                // 2) 游戏数据 PCK 校验：使用当前已安装版本的期望值（不是远端最新版）。
+                var expectedPck = GetExpectedPckMeta();
+                if (expectedPck == null)
+                {
+                    var msg = "无法获取游戏数据校验信息，请先点“检查更新 / 下载更新”或重新下载完整客户端。";
+                    DebugLog("pck verify failed: no expected metadata path=" + EnginePckPath);
+                    Fail(msg);
+                    ShowConfirm("缺少游戏数据校验信息", msg, "知道了", null);
+                    return;
+                }
+                var pckCheck = await VerifyEnginePckAsync(expectedPck);
+                if (_closing) return;
+                if (!pckCheck.Ok)
+                {
+                    DebugLog("pck verify failed missing=" + pckCheck.Missing + " expected=" + pckCheck.Expected +
+                             " actual=" + pckCheck.Actual + " expected_size=" + pckCheck.ExpectedSize +
+                             " actual_size=" + pckCheck.ActualSize + " path=" + pckCheck.Path +
+                             " reason=" + pckCheck.Reason);
+                    Fail(pckCheck.Reason + "请点“检查更新 / 下载更新”重新下载。");
+                    ShowPckCheckFailure(pckCheck);
+                    return;
+                }
+                DebugLog("pck verify ok sha=" + pckCheck.Actual + " size=" + pckCheck.ActualSize +
+                         " path=" + pckCheck.Path);
+                Log("本地游戏数据校验通过：sha256=" + pckCheck.Actual, Theme.Muted);
+
                 SaveSettings();
                 if (_plan != null) SaveStateAfterPlay();
-                var args = "";
+                var args = "--verbose --log-file game-start.log";
                 if (!string.IsNullOrEmpty(inviteRoom))
-                    args = "-- --invite-room=" + inviteRoom + " --server=\"" + inviteServer + "\"";
+                    args += " -- --invite-room=" + inviteRoom + " --server=\"" + inviteServer + "\"";
+                PrepareGameLog();
                 Log("启动 engine/ 当前版本：" + (CurrentBuild == "" ? "未知" : CurrentBuild), Theme.Muted);
+                DebugLog("game start: exe=" + EngineExePath + " args=" + args + " cwd=" + EngineDir);
                 var psi = new ProcessStartInfo
                 {
                     FileName = EngineExePath,
@@ -1712,22 +1852,45 @@ namespace TbaLauncher
                     WorkingDirectory = EngineDir,
                     UseShellExecute = false
                 };
+                var startedAt = DateTime.Now;
                 var proc = Process.Start(psi);
                 if (proc == null)
                 {
                     Fail("游戏启动失败：无法创建游戏进程。");
                     return;
                 }
-                var exited = await Task.Run(() => proc.WaitForExit(2500));
-                if (exited && proc.ExitCode != 0)
+                var exited = false;
+                try { exited = await Task.Run(() => proc.WaitForExit(2500)); }
+                catch (Exception ex) { DebugLog("wait game process: " + ex.Message); }
+                if (_closing)
                 {
-                    DebugLog("game exited early: code=" + proc.ExitCode);
-                    Fail("游戏启动后立即退出（exit " + proc.ExitCode + "）。请查看游戏目录日志。");
+                    try { proc.Dispose(); } catch { }
                     return;
                 }
+                if (!exited)
+                {
+                    try { exited = proc.HasExited; } catch { }
+                }
+                if (exited)
+                {
+                    // 2.5 秒内退出：无论退出码是 0 还是非 0，都判启动失败。
+                    var code = -1;
+                    try { code = proc.ExitCode; } catch { }
+                    HandleEarlyGameExit(proc, code, startedAt);
+                    return;
+                }
+
+                // 存活超过 2.5 秒：记为启动成功，挂接后台退出监控。
+                _gameProcess = proc;
                 _gamePid = proc.Id;
+                _gameRunning = true;
+                _gameStartedAt = startedAt;
                 SetStatus("游戏已启动。", Theme.Ok);
                 Log("游戏已启动：pid=" + proc.Id, Theme.Ok);
+                DebugLog("游戏已启动：pid=" + proc.Id + "（存活超过 2.5 秒） exe=" + EngineExePath +
+                         " args=" + args);
+                StartGameExitMonitor(proc, startedAt);
+                UpdatePlayEnabled();
             }
             catch (Exception ex)
             {
@@ -1741,25 +1904,187 @@ namespace TbaLauncher
             }
         }
 
+        private void PrepareGameLog()
+        {
+            try
+            {
+                if (File.Exists(GameLogPath)) File.Delete(GameLogPath);
+            }
+            catch (Exception ex) { DebugLog("clear game-start.log: " + ex.Message); }
+        }
+
+        /// <summary>读取 engine/game-start.log 末尾 maxLines 行（最多读最后 64KB，按 UTF-8）。</summary>
+        private string ReadGameLogTail(int maxLines)
+        {
+            try
+            {
+                if (!File.Exists(GameLogPath)) return "";
+                const int maxBytes = 64 * 1024;
+                using (var fs = new FileStream(GameLogPath, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete))
+                {
+                    var length = fs.Length;
+                    var start = Math.Max(0, length - maxBytes);
+                    fs.Seek(start, SeekOrigin.Begin);
+                    var buf = new byte[length - start];
+                    var read = 0;
+                    while (read < buf.Length)
+                    {
+                        var n = fs.Read(buf, read, buf.Length - read);
+                        if (n <= 0) break;
+                        read += n;
+                    }
+                    var text = Encoding.UTF8.GetString(buf, 0, read).Replace("\r\n", "\n").Replace('\r', '\n');
+                    var lines = new List<string>();
+                    foreach (var line in text.Split('\n'))
+                        if (line.Trim().Length > 0) lines.Add(line.TrimEnd());
+                    if (lines.Count > maxLines)
+                        lines = lines.GetRange(lines.Count - maxLines, maxLines);
+                    return string.Join(Environment.NewLine, lines.ToArray());
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugLog("read game-start.log: " + ex.Message);
+                return "";
+            }
+        }
+
+        /// <summary>2.5 秒内退出的启动失败处理：不设置 _gamePid、不显示“已启动”。</summary>
+        private void HandleEarlyGameExit(Process proc, int exitCode, DateTime startedAt)
+        {
+            var seconds = Math.Max(0.0, (DateTime.Now - startedAt).TotalSeconds);
+            var elapsed = seconds.ToString("0.0");
+            var tail = ReadGameLogTail(20);
+            DebugLog("game exited early: pid=" + proc.Id + " exit=" + exitCode + " elapsed=" + elapsed +
+                     "s log=" + GameLogPath);
+            if (string.IsNullOrEmpty(tail))
+                DebugLog("game-start.log 为空或不存在：" + GameLogPath);
+            else
+                DebugLog("game-start.log 尾部：" + Environment.NewLine + tail);
+            try { proc.Dispose(); } catch { }
+            Fail("游戏启动后立即退出（exit code " + exitCode + "）。请查看 engine\\game-start.log 或联系服主。");
+            var sb = new StringBuilder();
+            sb.AppendLine("游戏启动后立即退出（exit code " + exitCode + "）。");
+            sb.AppendLine("运行时间：" + elapsed + " 秒");
+            sb.AppendLine("日志文件：engine\\game-start.log");
+            if (!string.IsNullOrEmpty(tail))
+            {
+                sb.AppendLine();
+                sb.AppendLine("日志最后几行：");
+                sb.Append(tail);
+            }
+            sb.AppendLine();
+            sb.AppendLine("可以打开上面的日志看看失败原因，或者把日志发给服主。");
+            ShowConfirm("游戏启动失败", sb.ToString().TrimEnd(), "知道了", null);
+        }
+
+        private void StartGameExitMonitor(Process proc, DateTime startedAt)
+        {
+            Task.Run(() =>
+            {
+                try { proc.WaitForExit(); } catch { }
+                var code = -1;
+                try { code = proc.ExitCode; } catch { }
+                try
+                {
+                    if (!_closing && IsHandleCreated)
+                        BeginInvoke(new Action(() => OnGameExited(proc, code, startedAt)));
+                }
+                catch { }
+            });
+        }
+
+        private void OnGameExited(Process proc, int exitCode, DateTime startedAt)
+        {
+            if (_closing) return;
+            if (proc != null && !ReferenceEquals(_gameProcess, proc))
+            {
+                // 已被 KillGame() 主动结束（例如邀请重开）或进程对象已被替换，不是本次运行的自然结束。
+                try { proc.Dispose(); } catch { }
+                return;
+            }
+            FinishGameRun(proc, exitCode, startedAt);
+        }
+
+        /// <summary>统一处理“启动成功的游戏”退出：清 PID、更新状态/按钮，必要时附加日志。</summary>
+        private void FinishGameRun(Process proc, int exitCode, DateTime startedAt)
+        {
+            if (_closing) return;
+            if (proc != null && !ReferenceEquals(_gameProcess, proc)) return;
+            var hadOwn = _gamePid > 0 || _gameProcess != null;
+            _gameProcess = null;
+            _gamePid = 0;
+            _gameRunning = false;
+            if (!hadOwn) return;
+            var seconds = Math.Max(0.0, (DateTime.Now - startedAt).TotalSeconds);
+            var elapsed = seconds.ToString("0.0");
+            Log("游戏已退出：exit code " + exitCode + "（运行 " + elapsed + " 秒）", Theme.Muted);
+            SetStatus("游戏已退出（exit code " + exitCode + "）", Theme.Muted);
+            DebugLog("game exited: pid=" + (proc == null ? 0 : proc.Id) + " exit=" + exitCode +
+                     " elapsed=" + elapsed + "s");
+            try { if (proc != null) proc.Dispose(); } catch { }
+            UpdatePlayEnabled();
+            if (seconds < 10)
+            {
+                var tail = ReadGameLogTail(20);
+                if (string.IsNullOrEmpty(tail))
+                    DebugLog("game-start.log 为空或不存在：" + GameLogPath);
+                else
+                    DebugLog("game exited shortly after start; game-start.log 尾部：" + Environment.NewLine + tail);
+                if (!_busy && !_confirmOpen && !_inviteModalOpen && !_versionOpen && !_newsPopupOpen)
+                {
+                    var sb = new StringBuilder();
+                    sb.AppendLine("游戏退出得很快（运行 " + elapsed + " 秒，exit code " + exitCode + "）。");
+                    if (!string.IsNullOrEmpty(tail))
+                    {
+                        sb.AppendLine();
+                        sb.AppendLine("engine\\game-start.log 最后几行：");
+                        sb.Append(tail);
+                    }
+                    else
+                    {
+                        sb.AppendLine("没有找到 engine\\game-start.log，或者日志还是空的。");
+                    }
+                    sb.AppendLine();
+                    sb.AppendLine("如果这不是你主动关闭的，请把这个日志发给服主看看。");
+                    ShowConfirm("游戏已退出", sb.ToString().TrimEnd(), "知道了", null);
+                }
+            }
+        }
+
         private bool IsGameRunning()
         {
             if (_gamePid > 0)
             {
+                var alive = false;
                 try
                 {
                     using (var own = Process.GetProcessById(_gamePid))
                     {
-                        if (!own.HasExited &&
-                            own.ProcessName.StartsWith("TBA_demo", StringComparison.OrdinalIgnoreCase))
-                            return true;
+                        alive = !own.HasExited &&
+                            own.ProcessName.StartsWith("TBA_demo", StringComparison.OrdinalIgnoreCase);
                     }
                 }
                 catch { }
-                _gamePid = 0;
+                if (alive) return true;
+                // 自己启动的进程已经不在：统一走退出处理（后台监控稍后到达的退出回调会被去重）。
+                var proc = _gameProcess;
+                var code = -1;
+                if (proc != null)
+                {
+                    try { if (proc.HasExited) code = proc.ExitCode; } catch { }
+                }
+                FinishGameRun(proc, code, _gameStartedAt);
             }
             var list = FindGameProcesses();
             var running = list.Count > 0;
             foreach (var p in list) { try { p.Dispose(); } catch { } }
+            if (_gameRunning != running)
+            {
+                _gameRunning = running;
+                UpdatePlayEnabled();
+            }
             return running;
         }
 
@@ -1777,25 +2102,20 @@ namespace TbaLauncher
 
         private void KillGame()
         {
-            if (_gamePid > 0)
+            var own = _gameProcess;
+            _gameProcess = null;
+            _gamePid = 0;
+            _gameRunning = false;
+            if (own != null)
             {
-                try
-                {
-                    using (var own = Process.GetProcessById(_gamePid))
-                    {
-                        if (!own.HasExited &&
-                            own.ProcessName.StartsWith("TBA_demo", StringComparison.OrdinalIgnoreCase))
-                            own.Kill();
-                    }
-                }
-                catch { }
-                _gamePid = 0;
+                try { if (!own.HasExited) own.Kill(); } catch { }
             }
             foreach (var p in FindGameProcesses())
             {
                 try { if (!p.HasExited) p.Kill(); } catch { }
                 finally { p.Dispose(); }
             }
+            UpdatePlayEnabled();
         }
 
         private void ShowLauncher()
@@ -1825,6 +2145,8 @@ namespace TbaLauncher
         private void PollPendingInvite()
         {
             if (_busy) return;
+            // 每秒刷新一次运行状态：外部启动或外部退出的游戏，也能及时切到“游戏运行中”并恢复按钮。
+            IsGameRunning();
             TryShowPendingNews();
             if (_confirmOpen || _newsPopupOpen) return;
             string message = null;

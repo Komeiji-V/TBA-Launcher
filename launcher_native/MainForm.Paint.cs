@@ -244,8 +244,10 @@ namespace TbaLauncher
 
             Theme.DrawButton(g, _checkBtn, _hasUpdate ? "下载更新" : "检查更新", _hasUpdate,
                 _hoverId == "check", _pressedId == "check", !_busy);
-            var playEnabled = !_busy && File.Exists(EngineExePath) && File.Exists(EnginePckPath);
-            Theme.DrawButton(g, _playBtn, "开始游戏", true,
+            var gameRunning = _gameRunning || _gamePid > 0;
+            // 文件缺失/损坏时仍可点“开始游戏”，由启动前校验弹出明确的失败原因与修复建议。
+            var playEnabled = !_busy && !gameRunning;
+            Theme.DrawButton(g, _playBtn, gameRunning ? "游戏运行中" : "开始游戏", true,
                 _hoverId == "play", _pressedId == "play", playEnabled);
 
             DrawWrapped(g, "开始游戏直接启动 engine/ 当前版本；更新会分别处理启动器、游戏程序 exe 与游戏数据 PCK（支持增量）。",
@@ -399,8 +401,9 @@ namespace TbaLauncher
             var bodyH = Math.Max(0, _confirmOk.Y - Theme.S(10) - bodyTop);
             DrawWrapped(g, _confirmText, Theme.F(13f), Theme.Text,
                 new Rectangle(inner.X, bodyTop, inner.Width, bodyH), bodyH);
-            Theme.DrawButton(g, _confirmCancel, _confirmCancelLabel, false,
-                _hoverId == "confirmCancel", _pressedId == "confirmCancel", true);
+            if (_confirmShowCancel)
+                Theme.DrawButton(g, _confirmCancel, _confirmCancelLabel, false,
+                    _hoverId == "confirmCancel", _pressedId == "confirmCancel", true);
             Theme.DrawButton(g, _confirmOk, _confirmOkLabel, true,
                 _hoverId == "confirmOk", _pressedId == "confirmOk", true);
         }
