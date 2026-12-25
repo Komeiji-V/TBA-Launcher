@@ -74,6 +74,8 @@ namespace TbaLauncher
                 _hoverId == "openDir", _pressedId == "openDir", true);
             Theme.DrawButton(g, _versionsBtn, "版本管理", false,
                 _hoverId == "versions", _pressedId == "versions", !_busy);
+            Theme.DrawButton(g, _newsBtn, _newsUnreadCount > 0 ? "公告 " + _newsUnreadCount : "公告", false,
+                _hoverId == "news", _pressedId == "news", true);
             Theme.DrawButton(g, _exitBtn, "退出", false,
                 _hoverId == "exit", _pressedId == "exit", true);
             var versionRect = new Rectangle(_exitBtn.X - Theme.S(14) - Theme.S(210), _footerRect.Y,
@@ -125,13 +127,8 @@ namespace TbaLauncher
             var f18 = Theme.F(18f);
             var f12 = Theme.F(12f);
             var f14 = Theme.F(14f);
-            Theme.DrawText(g, "连接服务器", f18, Theme.Accent, _cSection, ContentAlignment.MiddleLeft, false);
-            Theme.DrawText(g, "服务器地址", f12, Theme.Muted, _cCaption, ContentAlignment.MiddleLeft, false);
-
-            if (!_versionOpen && !_confirmOpen && !_inviteModalOpen && _cServerBox.Height > 0)
-                PaintInput(g, _cServerBox, IsInputFocused(_serverBox));
-            DrawWrapped(g, "填服主给你的地址，例如 https://tba.example.com:8891", f12, Theme.Muted,
-                _cServerHint, _serverHintH);
+            Theme.DrawText(g, "更新中心", f18, Theme.Accent, _cSection, ContentAlignment.MiddleLeft, false);
+            Theme.DrawText(g, "更新与验签只使用 TBA-hub。", f12, Theme.Muted, _cCaption, ContentAlignment.MiddleLeft, false);
 
             PaintCheck(g, _cCheck, _strict, _hoverId == "checkSafe");
             DrawWrapped(g, _certText, f12, _certColor, _cCert, _certH);
@@ -147,11 +144,6 @@ namespace TbaLauncher
                     PaintInput(g, _cCentralBox, IsInputFocused(_centralBox));
                 DrawWrapped(g, "留空时默认使用官方 hub；私服邀请请填对应 TBA-hub 地址。", f12, Theme.Muted,
                     _cAdvHint, _advHintH);
-                Theme.DrawText(g, "下载 User-Agent", f12, Theme.Muted, _cUaCaption, ContentAlignment.MiddleLeft, false);
-                if (!_versionOpen && !_confirmOpen && !_inviteModalOpen && _cUaBox.Height > 0)
-                    PaintInput(g, _cUaBox, IsInputFocused(_uaBox));
-                DrawWrapped(g, "留空表示不发送 User-Agent；默认 pan.baidu.com。", f12, Theme.Muted,
-                    _cUaHint, _uaHintH);
                 Theme.DrawButton(g, _cReg, "注册 tba:// 邀请链接", false,
                     _hoverId == "register", _pressedId == "register", !_busy);
                 Theme.DrawButton(g, _cUnreg, "删除注册", false,
@@ -256,7 +248,7 @@ namespace TbaLauncher
             Theme.DrawButton(g, _playBtn, "开始游戏", true,
                 _hoverId == "play", _pressedId == "play", playEnabled);
 
-            DrawWrapped(g, "开始游戏直接启动 engine/ 当前版本；有新版本时只下载游戏数据 pck。",
+            DrawWrapped(g, "开始游戏直接启动 engine/ 当前版本；更新会分别处理启动器、游戏程序 exe 与游戏数据 PCK（支持增量）。",
                 Theme.F(12f), Theme.Muted, _rHint, _rHint.Height);
             DrawWrapped(g, _statusText, Theme.F(12f), _statusColor, _rStatus, _rStatus.Height);
 
@@ -407,7 +399,7 @@ namespace TbaLauncher
             var bodyH = Math.Max(0, _confirmOk.Y - Theme.S(10) - bodyTop);
             DrawWrapped(g, _confirmText, Theme.F(13f), Theme.Text,
                 new Rectangle(inner.X, bodyTop, inner.Width, bodyH), bodyH);
-            Theme.DrawButton(g, _confirmCancel, "取消", false,
+            Theme.DrawButton(g, _confirmCancel, _confirmCancelLabel, false,
                 _hoverId == "confirmCancel", _pressedId == "confirmCancel", true);
             Theme.DrawButton(g, _confirmOk, _confirmOkLabel, true,
                 _hoverId == "confirmOk", _pressedId == "confirmOk", true);

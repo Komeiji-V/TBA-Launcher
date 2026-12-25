@@ -21,7 +21,7 @@ namespace TbaLauncher
     }
 
     /// <summary>
-    /// 文件下载器：与 API 请求分开，只有这里会加网盘要求的 User-Agent。
+    /// 文件下载器：与 API 请求分开；不设置任何专用 User-Agent。
     /// 支持绝对 URL、302 手动跟随、Range 续传、If-Range、有限重试。
     /// </summary>
     internal sealed class FileDownloader : IDisposable
@@ -31,7 +31,6 @@ namespace TbaLauncher
         private readonly Action<string> _debug;
         private readonly Func<bool> _cancelled;
 
-        public string UserAgent = "pan.baidu.com";
         public int Retries = 3;
         public int Threads = 4;
         private const long SegmentThreshold = 8L * 1024 * 1024;
@@ -258,8 +257,6 @@ namespace TbaLauncher
                     {
                         using (var request = new HttpRequestMessage(HttpMethod.Get, current))
                         {
-                            if (!string.IsNullOrEmpty(UserAgent))
-                                request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
                             request.Headers.TryAddWithoutValidation("Range",
                                 "bytes=" + (start + offset) + "-" + end);
                             if (!string.IsNullOrEmpty(validator))
@@ -283,8 +280,7 @@ namespace TbaLauncher
                                 if (response.StatusCode == HttpStatusCode.Forbidden)
                                 {
                                     result.StopAll = true;
-                                    result.Error = "网盘拒绝下载：User-Agent 必须为 pan.baidu.com（当前 UA：" +
-                                                    (string.IsNullOrEmpty(UserAgent) ? "空" : UserAgent) + "）";
+                                    result.Error = "下载服务器拒绝访问（HTTP 403）。";
                                     cts.Cancel();
                                     return result;
                                 }
@@ -297,7 +293,7 @@ namespace TbaLauncher
                                 if (response.StatusCode == (HttpStatusCode)429 || code >= 500)
                                 {
                                     result.Retryable = true;
-                                    result.Error = "网盘限流或服务器错误（HTTP " + code + "）。";
+                                    result.Error = "下载服务器限流或出错（HTTP " + code + "）。";
                                     break;
                                 }
                                 if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
@@ -579,9 +575,6 @@ namespace TbaLauncher
 
                 using (var request = new HttpRequestMessage(HttpMethod.Get, current))
                 {
-                    // "pan.baidu.com" 不是标准 product 语法，必须绕过解析校验。
-                    if (!string.IsNullOrEmpty(UserAgent))
-                        request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
                     // 首次也发 bytes=0-：百度会回 206 + ETag，后续续传才能带 If-Range。
                     request.Headers.TryAddWithoutValidation("Range", "bytes=" + offset + "-");
                     if (offset > 0 && !string.IsNullOrEmpty(etag))
@@ -610,8 +603,7 @@ namespace TbaLauncher
                         if (response.StatusCode == HttpStatusCode.Forbidden)
                         {
                             result.StopAll = true;
-                            result.Error = "网盘拒绝下载：User-Agent 必须为 pan.baidu.com（当前 UA：" +
-                                            (string.IsNullOrWhiteSpace(UserAgent) ? "空" : UserAgent) + "）";
+                            result.Error = "下载服务器拒绝访问（HTTP 403）。";
                             return result;
                         }
                         if (response.StatusCode == HttpStatusCode.NotFound || response.StatusCode == HttpStatusCode.Gone)
@@ -622,7 +614,7 @@ namespace TbaLauncher
                         if (response.StatusCode == (HttpStatusCode)429 || code >= 500)
                         {
                             result.Retryable = true;
-                            result.Error = "网盘限流或服务器错误（HTTP " + code + "）。";
+                            result.Error = "下载服务器限流或出错（HTTP " + code + "）。";
                             return result;
                         }
                         if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)

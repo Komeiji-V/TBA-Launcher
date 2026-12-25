@@ -5,6 +5,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -16,7 +17,6 @@ namespace TbaLauncher
 {
     internal sealed partial class MainForm
     {
-        private const string GamePrefix = "TBA_demo_komeijiv_";
         private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
 
         // ------------------------------------------------------------ 设置
@@ -27,15 +27,10 @@ namespace TbaLauncher
             try
             {
                 var server = Json.Str(_settings, "server_url").Trim().TrimEnd('/');
-                if (server == "") server = DefaultServer;
-                _serverBox.Text = server;
+                _serverUrl = server == "" ? DefaultServer : server;
                 _centralBox.Text = Json.Str(_settings, "central_url").Trim().TrimEnd('/');
                 _strict = Json.Bool(_settings, "strict", false) || !Json.Bool(_settings, "allow_custom", true);
 
-                var hasUa = _settings.ContainsKey("download_user_agent");
-                var ua = hasUa ? Json.Str(_settings, "download_user_agent").Trim() : "pan.baidu.com";
-                _downloadUserAgent = hasUa ? ua : "pan.baidu.com";
-                if (_uaBox != null) _uaBox.Text = _downloadUserAgent;
                 var retries = Json.Long(_settings, "download_retries", 3);
                 _downloadRetries = (int)Math.Max(0, Math.Min(10, retries));
             }
@@ -49,9 +44,8 @@ namespace TbaLauncher
         {
             try
             {
-                _settings["server_url"] = _serverBox.Text.Trim().TrimEnd('/');
+                _settings["server_url"] = _serverUrl;
                 _settings["central_url"] = _centralBox.Text.Trim().TrimEnd('/');
-                if (_uaBox != null) _settings["download_user_agent"] = _uaBox.Text.Trim();
                 _settings["strict"] = _strict;
                 _settings["allow_custom"] = !_strict;
                 Json.Save(SettingsPath, _settings);
@@ -77,7 +71,6 @@ namespace TbaLauncher
             _plan = null;
             _serverBuild = "";
             _signed = false;
-            _signedExeMeta = null;
             _exeCachePath = "";
             ApplyUpdateState(false);
             SetConnected(ConnState.Offline);
@@ -89,6 +82,46 @@ namespace TbaLauncher
 
         private void LoadCert()
         {
+            const string embeddedName = "TBA_release.cer";
+
+            // 发布版的权威信任根：优先使用 exe 内嵌的 production 公钥证书。
+            // 只有内嵌资源不存在时才回退到外部文件；外部文件绝不能覆盖内置证书。
+            try
+            {
+                using (var embedded = Assembly.GetExecutingAssembly().GetManifestResourceStream(embeddedName))
+                {
+                    if (embedded != null)
+                    {
+                        using (var ms = new MemoryStream())
+                        {
+                            embedded.CopyTo(ms);
+                            _cert = new X509Certificate2(ms.ToArray());
+                        }
+                        _rsa = _cert.GetRSAPublicKey();
+                        if (_rsa == null)
+                        {
+                            _certText = "安全检查文件不可用，无法验证官方版本。";
+                            _certColor = Theme.Err;
+                        }
+                        else
+                        {
+                            _certText = "安全检查文件已加载（内置）。";
+                            _certColor = Theme.Ok;
+                        }
+                        return;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                // 内嵌资源存在但损坏/无法读取时，同样不回退到外部证书（避免降级信任根）。
+                DebugLog("load embedded cert: " + ex.Message);
+                _certText = "安全检查文件不可用，无法验证官方版本。";
+                _certColor = Theme.Err;
+                return;
+            }
+
+            // 开发构建/旧包兜底：仅当没有内嵌证书时才读取同目录外部文件。
             if (!File.Exists(CertPath))
             {
                 _certText = "缺少安全检查文件，无法验证官方版本。请重新下载完整客户端。";
@@ -116,6 +149,260 @@ namespace TbaLauncher
                 _certText = "安全检查文件不可用，无法验证官方版本。";
                 _certColor = Theme.Err;
             }
+        }
+
+        // ------------------------------------------------------------ installed engine metadata
+
+        private static EngineInstallInfo ReadInstallInfo()
+        {
+            try
+            {
+                var d = Json.LoadObject(EngineInstallPath);
+                if (d == null) return null;
+                return new EngineInstallInfo
+                {
+                    Build = Json.Str(d, "build").Trim(),
+                    Engine = Json.Str(d, "engine").Trim(),
+                    BuildSeq = Json.Long(d, "build_seq"),
+                    ExeSha256 = Json.Str(d, "exe_sha256").Trim().ToLowerInvariant(),
+                    PckSha256 = Json.Str(d, "pck_sha256").Trim().ToLowerInvariant(),
+                    ExeSize = Json.Long(d, "exe_size"),
+                    PckSize = Json.Long(d, "pck_size"),
+                    EngineId = Json.Str(d, "engine_id").Trim(),
+                    EngineSeq = Json.Long(d, "engine_seq")
+                };
+            }
+            catch { return null; }
+        }
+
+        private static void SaveInstallInfo(EngineInstallInfo info)
+        {
+            WriteInstallInfoAt(EngineDir, info);
+        }
+
+        private static void WriteInstallInfoAt(string dir, EngineInstallInfo info)
+        {
+            var d = new Dictionary<string, object>
+            {
+                { "build", info.Build ?? "" },
+                { "build_seq", info.BuildSeq },
+                { "engine", info.Engine ?? "" },
+                { "exe_sha256", info.ExeSha256 ?? "" },
+                { "pck_sha256", info.PckSha256 ?? "" },
+                { "exe_size", info.ExeSize },
+                { "pck_size", info.PckSize },
+                { "engine_id", info.EngineId ?? "" },
+                { "engine_seq", info.EngineSeq }
+            };
+            Json.Save(Path.Combine(dir, "install.json"), d);
+            try { File.WriteAllText(Path.Combine(dir, "engine.txt"), info.Engine ?? "", Utf8NoBom); } catch { }
+        }
+
+        private static EngineInstallInfo ReadVersionInfo(string build)
+        {
+            try
+            {
+                var d = Json.LoadObject(VersionInfoPath(build));
+                if (d == null) return null;
+                return new EngineInstallInfo
+                {
+                    Build = build,
+                    Engine = Json.Str(d, "engine").Trim(),
+                    BuildSeq = Json.Long(d, "build_seq"),
+                    ExeSha256 = Json.Str(d, "exe_sha256").Trim().ToLowerInvariant(),
+                    PckSha256 = Json.Str(d, "pck_sha256").Trim().ToLowerInvariant(),
+                    ExeSize = Json.Long(d, "exe_size"),
+                    PckSize = Json.Long(d, "pck_size"),
+                    EngineId = Json.Str(d, "engine_id").Trim(),
+                    EngineSeq = Json.Long(d, "engine_seq")
+                };
+            }
+            catch { return null; }
+        }
+
+        private static void SaveVersionInfo(EngineInstallInfo info)
+        {
+            try
+            {
+                var d = new Dictionary<string, object>
+                {
+                    { "build", info.Build ?? "" },
+                    { "build_seq", info.BuildSeq },
+                    { "engine", info.Engine ?? "" },
+                    { "exe_sha256", info.ExeSha256 ?? "" },
+                    { "pck_sha256", info.PckSha256 ?? "" },
+                    { "exe_size", info.ExeSize },
+                    { "pck_size", info.PckSize },
+                    { "engine_id", info.EngineId ?? "" },
+                    { "engine_seq", info.EngineSeq }
+                };
+                Json.Save(VersionInfoPath(info.Build), d);
+            }
+            catch (Exception ex) { DebugLog("save version info: " + ex.Message); }
+        }
+
+        private static string VersionInfoPath(string build)
+        {
+            return string.IsNullOrEmpty(build) ? "" : Path.Combine(VersionsDir, build + ".json");
+        }
+
+        private static bool IsManagedEngineFile(string name)
+        {
+            if (name.Equals("version.txt", StringComparison.OrdinalIgnoreCase)) return true;
+            if (name.Equals("install.json", StringComparison.OrdinalIgnoreCase)) return true;
+            if (name.Equals("engine.txt", StringComparison.OrdinalIgnoreCase)) return true;
+            if (name.StartsWith(GamePrefix, StringComparison.OrdinalIgnoreCase) &&
+                (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+                 name.EndsWith(".pck", StringComparison.OrdinalIgnoreCase))) return true;
+            return false;
+        }
+
+        private static void CopyDirectoryContents(string src, string dst)
+        {
+            Directory.CreateDirectory(dst);
+            foreach (var f in Directory.GetFiles(src))
+            {
+                if (IsManagedEngineFile(Path.GetFileName(f))) continue;
+                File.Copy(f, Path.Combine(dst, Path.GetFileName(f)), true);
+            }
+            foreach (var d in Directory.GetDirectories(src))
+            {
+                var name = Path.GetFileName(d);
+                CopyDirectoryContents(d, Path.Combine(dst, name));
+            }
+        }
+
+        /// <summary>
+        /// 下载/校验完 exe+pck 后，在游戏未运行时用 engine 目录整目录替换，避免半套文件。
+        /// 仅 engine 或仅 PCK 更新时，未变化的那个组件直接复用 engine/ 里的现有文件。
+        /// </summary>
+        private bool InstallEngineBuild(string build, string engine, long seq, string exeSource, string pckSource,
+            string exeSha, string pckSha, string engineId, long engineSeq, out string error)
+        {
+            error = "";
+            if (IsGameRunning())
+            {
+                error = "游戏正在运行，请先关闭游戏再更新。";
+                return false;
+            }
+            if (string.IsNullOrEmpty(build) || string.IsNullOrEmpty(engine) ||
+                !File.Exists(exeSource) || !File.Exists(pckSource))
+            {
+                error = "更新文件不完整，请重试。";
+                return false;
+            }
+            string stage = Path.Combine(AppDir, "engine.stage." + Guid.NewGuid().ToString("N"));
+            string backup = Path.Combine(AppDir, "engine.backup." + Guid.NewGuid().ToString("N"));
+            var exeSize = new FileInfo(exeSource).Length;
+            var pckSize = new FileInfo(pckSource).Length;
+            try
+            {
+                // 保留旧版本 exe，供“版本管理”切换回去。
+                var oldBuild = ReadActiveBuild();
+                if (oldBuild != "" && File.Exists(EngineExePath) &&
+                    !File.Exists(Path.Combine(VersionsDir, oldBuild + ".exe")))
+                {
+                    try { File.Copy(EngineExePath, Path.Combine(VersionsDir, oldBuild + ".exe"), false); }
+                    catch (Exception ex) { DebugLog("preserve old exe: " + ex.Message); }
+                }
+                var oldInst = ReadInstallInfo();
+                if (oldBuild != "" && oldInst != null && ReadVersionInfo(oldBuild) == null)
+                    SaveVersionInfo(oldInst);
+
+                Directory.CreateDirectory(stage);
+                if (Directory.Exists(EngineDir))
+                    CopyDirectoryContents(EngineDir, stage);
+                File.Copy(exeSource, Path.Combine(stage, GamePrefix + engine + ".exe"), true);
+                File.Copy(pckSource, Path.Combine(stage, GamePrefix + engine + ".pck"), true);
+                File.WriteAllText(Path.Combine(stage, "version.txt"), build, Utf8NoBom);
+                var info = new EngineInstallInfo
+                {
+                    Build = build,
+                    Engine = engine,
+                    BuildSeq = seq,
+                    ExeSha256 = exeSha,
+                    PckSha256 = pckSha,
+                    ExeSize = exeSize,
+                    PckSize = pckSize,
+                    EngineId = engineId ?? "",
+                    EngineSeq = engineSeq
+                };
+                WriteInstallInfoAt(stage, info);
+
+                try
+                {
+                    Directory.CreateDirectory(VersionsDir);
+                    var verExe = Path.Combine(VersionsDir, build + ".exe");
+                    if (!string.Equals(Path.GetFullPath(exeSource), Path.GetFullPath(verExe), StringComparison.OrdinalIgnoreCase))
+                        File.Copy(exeSource, verExe, true);
+                    // 确保 versions/<build>.pck 存在：PCK 更新时它通常已在 versions/；
+                    // 仅 engine 更新（PCK build 不变）时 engine/ 里的当前 PCK 就是目标 PCK。
+                    var verPck = Path.Combine(VersionsDir, build + ".pck");
+                    if (!string.Equals(Path.GetFullPath(pckSource), Path.GetFullPath(verPck), StringComparison.OrdinalIgnoreCase) &&
+                        !(File.Exists(verPck) && new FileInfo(verPck).Length == pckSize && HashFile(verPck) == pckSha))
+                    {
+                        File.Copy(pckSource, verPck, true);
+                    }
+                    SaveVersionInfo(info);
+                }
+                catch (Exception ex) { DebugLog("save version exe: " + ex.Message); }
+
+                var hadOld = Directory.Exists(EngineDir);
+                if (hadOld) Directory.Move(EngineDir, backup);
+                try
+                {
+                    Directory.Move(stage, EngineDir);
+                }
+                catch
+                {
+                    if (hadOld && Directory.Exists(backup) && !Directory.Exists(EngineDir))
+                    {
+                        try { Directory.Move(backup, EngineDir); } catch { }
+                    }
+                    throw;
+                }
+                if (hadOld)
+                {
+                    try { Directory.Delete(backup, true); }
+                    catch (Exception ex) { DebugLog("delete engine backup: " + ex.Message); }
+                }
+                _engineName = engine;
+                _exeCachePath = "";
+                _localHashes.Clear();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = "切换游戏文件失败，请检查启动器目录权限或关闭游戏。";
+                DebugLog("install engine: " + ex);
+                try { if (Directory.Exists(stage)) Directory.Delete(stage, true); } catch { }
+                return false;
+            }
+        }
+
+        private void LoadEngineIdentity()
+        {
+            try
+            {
+                var inst = ReadInstallInfo();
+                if (inst != null && inst.Engine != "") { _engineName = inst.Engine; return; }
+                if (File.Exists(EngineNamePath))
+                {
+                    var n = File.ReadAllText(EngineNamePath, Encoding.UTF8).Trim();
+                    if (n != "") { _engineName = n; return; }
+                }
+                if (Directory.Exists(EngineDir))
+                {
+                    foreach (var f in Directory.GetFiles(EngineDir, GamePrefix + "*.exe"))
+                    {
+                        var name = Path.GetFileNameWithoutExtension(f);
+                        var n = name.Substring(GamePrefix.Length);
+                        if (n != "") { _engineName = n; return; }
+                    }
+                }
+            }
+            catch { }
+            _engineName = "";
         }
 
         // ------------------------------------------------------------ engine / versions
@@ -221,15 +508,40 @@ namespace TbaLauncher
         {
             try
             {
+                // 上次切换若在两次 rename 之间崩溃，优先恢复备份目录。
+                if (!Directory.Exists(EngineDir) && Directory.Exists(AppDir))
+                {
+                    var backups = Directory.GetDirectories(AppDir, "engine.backup.*");
+                    if (backups.Length > 0)
+                    {
+                        Array.Sort(backups, (a, b) => Directory.GetLastWriteTimeUtc(b).CompareTo(Directory.GetLastWriteTimeUtc(a)));
+                        try { Directory.Move(backups[0], EngineDir); DebugLog("recovered engine backup " + backups[0]); }
+                        catch (Exception ex) { DebugLog("recover engine backup: " + ex.Message); }
+                    }
+                }
                 Directory.CreateDirectory(EngineDir);
                 Directory.CreateDirectory(VersionsDir);
+
+                // 老包可能只有根目录的 TBA_demo_komeijiv_<engine>.exe；从文件名识别 engine。
+                if (!File.Exists(EngineExePath))
+                {
+                    foreach (var f in Directory.GetFiles(AppDir, GamePrefix + "*.exe"))
+                    {
+                        var n = Path.GetFileNameWithoutExtension(f);
+                        if (n.StartsWith(GamePrefix, StringComparison.OrdinalIgnoreCase))
+                        {
+                            _engineName = n.Substring(GamePrefix.Length);
+                            break;
+                        }
+                    }
+                }
 
                 string migratedExe = null;
                 if (!File.Exists(EngineExePath))
                 {
                     var candidates = new[]
                     {
-                        Path.Combine(AppDir, GamePrefix + "4.7.exe")
+                        Path.Combine(AppDir, GamePrefix + _engineName + ".exe")
                     };
                     foreach (var candidate in candidates)
                     {
@@ -243,7 +555,7 @@ namespace TbaLauncher
                     }
                 }
 
-                var sidecar = Path.Combine(AppDir, GamePrefix + "4.7.pck");
+                var sidecar = Path.Combine(AppDir, GamePrefix + _engineName + ".pck");
                 string sourcePck = null;
                 if (File.Exists(sidecar)) sourcePck = sidecar;
                 if (sourcePck == null)
@@ -294,7 +606,7 @@ namespace TbaLauncher
                 _activeBuild = active;
 
                 // 只有确认已经复制成功且内容一致，才清理根目录旧文件，避免误删。
-                var rootExe = Path.Combine(AppDir, GamePrefix + "4.7.exe");
+                var rootExe = Path.Combine(AppDir, GamePrefix + _engineName + ".exe");
                 if (File.Exists(EngineExePath) && File.Exists(rootExe) && SameFileContent(EngineExePath, rootExe))
                 {
                     try { File.Delete(rootExe); DebugLog("remove old root exe"); } catch { }
@@ -313,12 +625,67 @@ namespace TbaLauncher
                         try { File.Delete(rootPck); DebugLog("remove old root pck " + rootPck); } catch { }
                     }
                 }
+                EnsureInstalledMetadata();
                 DebugLog("migrate done");
             }
             catch (Exception ex)
             {
                 DebugLog("migrate error: " + ex);
             }
+        }
+
+        private long LocalHighWaterSeq()
+        {
+            long seq = Json.Long(_state, "build_seq");
+            var arr = Json.Arr(_state, "servers");
+            if (arr != null)
+            {
+                foreach (var o in arr)
+                {
+                    var d = o as Dictionary<string, object>;
+                    if (d != null)
+                    {
+                        var s = Json.Long(d, "build_seq");
+                        if (s > seq) seq = s;
+                    }
+                }
+            }
+            return seq;
+        }
+
+        private void EnsureInstalledMetadata()
+        {
+            try
+            {
+                if (!File.Exists(EngineExePath) || !File.Exists(EnginePckPath)) return;
+                var build = ReadActiveBuild();
+                if (build == "")
+                {
+                    build = InferActiveBuild();
+                    if (build == "") build = "legacy";
+                    WriteActiveBuild(build);
+                }
+                var exeInfo = new FileInfo(EngineExePath);
+                var pckInfo = new FileInfo(EnginePckPath);
+                var old = ReadInstallInfo();
+                if (old != null && old.Build == build && old.Engine == _engineName &&
+                    old.ExeSize == exeInfo.Length && old.PckSize == pckInfo.Length &&
+                    old.ExeSha256.Length == 64 && old.PckSha256.Length == 64)
+                    return;
+                var info = new EngineInstallInfo
+                {
+                    Build = build,
+                    Engine = _engineName,
+                    BuildSeq = LocalHighWaterSeq(),
+                    ExeSha256 = HashFile(EngineExePath),
+                    PckSha256 = HashFile(EnginePckPath),
+                    ExeSize = exeInfo.Length,
+                    PckSize = pckInfo.Length
+                };
+                if (info.ExeSha256.Length == 64 && info.PckSha256.Length == 64)
+                    SaveInstallInfo(info);
+            }
+            catch (Exception ex) { DebugLog("install metadata: " + ex.Message); }
         }
 
         private static bool SameFileContent(string a, string b)
@@ -375,22 +742,51 @@ namespace TbaLauncher
             }
             try
             {
-                Directory.CreateDirectory(EngineDir);
-                var same = File.Exists(EnginePckPath) && SameFileContent(EnginePckPath, entry.Path);
-                if (!same)
+                var info = ReadVersionInfo(build);
+                var engine = info != null && info.Engine != "" ? info.Engine : _engineName;
+                var verExe = Path.Combine(VersionsDir, build + ".exe");
+                string exeSource = null;
+                if (File.Exists(verExe)) exeSource = verExe;
+                else if (engine == _engineName && File.Exists(EngineExePath)) exeSource = EngineExePath;
+                if (exeSource == null)
                 {
-                    if (File.Exists(EnginePckPath)) File.Delete(EnginePckPath);
-                    File.Copy(entry.Path, EnginePckPath, true);
+                    Fail("缺少该版本的游戏程序，请重新下载完整分发包。");
+                    return;
                 }
-                WriteActiveBuild(entry.Build);
+                var exeSha = info != null && info.ExeSha256.Length == 64 ? info.ExeSha256 : HashFile(exeSource);
+                var pckSha = info != null && info.PckSha256.Length == 64 ? info.PckSha256 : HashFile(entry.Path);
+                var seq = info == null ? 0 : info.BuildSeq;
+                var engineId = info == null ? "" : info.EngineId;
+                var engineSeq = info == null ? 0 : info.EngineSeq;
+                string error;
+                if (!InstallEngineBuild(build, engine, seq, exeSource, entry.Path, exeSha, pckSha,
+                        engineId, engineSeq, out error))
+                {
+                    Fail(error);
+                    return;
+                }
+                if (info == null || info.ExeSha256.Length != 64)
+                {
+                    info = new EngineInstallInfo
+                    {
+                        Build = build, Engine = engine, BuildSeq = seq,
+                        ExeSha256 = exeSha, PckSha256 = pckSha,
+                        ExeSize = new FileInfo(exeSource).Length, PckSize = new FileInfo(entry.Path).Length,
+                        EngineId = engineId, EngineSeq = engineSeq
+                    };
+                    SaveVersionInfo(info);
+                }
+                _signedExeMeta = exeSha.Length == 64
+                    ? new FileMeta { Sha256 = exeSha, Size = new FileInfo(exeSource).Length }
+                    : null;
+                WriteActiveBuild(build);
                 RefreshCurrentVersion();
-                if (_serverBuild != "")
-                    ApplyUpdateState(string.CompareOrdinal(_serverBuild, entry.Build) > 0);
+                ApplyUpdateState(ComputeNeedsUpdate());
                 RefreshVersions();
                 LayoutVersionOverlay();
                 BuildHits();
-                SetStatus("已切换当前版本：" + entry.Build, Theme.Ok);
-                Log("已切换当前版本：" + entry.Build, Theme.Ok);
+                SetStatus("已切换当前版本：" + build, Theme.Ok);
+                Log("已切换当前版本：" + build, Theme.Ok);
                 Invalidate();
             }
             catch (Exception ex)
@@ -439,6 +835,74 @@ namespace TbaLauncher
             else await CheckUpdateAsync(false);
         }
 
+        private bool IsLauncherUpdateNeeded(FileMeta launcher)
+        {
+            if (launcher == null) return false;
+            var current = HashFile(LauncherPath);
+            return current.Length != 64 || !string.Equals(current, launcher.Sha256, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private sealed class LocalHashEntry
+        {
+            public long Size;
+            public long MtimeUtcTicks;
+            public string Sha = "";
+        }
+
+        private readonly Dictionary<string, LocalHashEntry> _localHashes =
+            new Dictionary<string, LocalHashEntry>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>本地文件 SHA-256；同一会话内按 路径+大小+mtime 缓存，避免重复读取大文件。</summary>
+        private string LocalHash(string path, long size, long mtimeTicks)
+        {
+            LocalHashEntry entry;
+            if (_localHashes.TryGetValue(path, out entry) && entry.Size == size &&
+                entry.MtimeUtcTicks == mtimeTicks && entry.Sha.Length == 64)
+                return entry.Sha;
+            var sha = HashFile(path);
+            if (sha.Length == 64)
+                _localHashes[path] = new LocalHashEntry { Size = size, MtimeUtcTicks = mtimeTicks, Sha = sha };
+            return sha;
+        }
+
+        private bool TryLocalFileMeta(string path, out long size, out string sha)
+        {
+            size = 0;
+            sha = "";
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+                var info = new FileInfo(path);
+                size = info.Length;
+                sha = LocalHash(path, size, info.LastWriteTimeUtc.Ticks);
+                return sha.Length == 64;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>拆成启动器 / 游戏程序 exe / 游戏数据 PCK 三个组件分别判定是否需要更新。</summary>
+        private bool ComputeNeedsUpdate()
+        {
+            if (_plan == null) return false;
+            var plan = _plan;
+            var inst = ReadInstallInfo();
+
+            long exeSize;
+            string exeSha;
+            var exeExists = TryLocalFileMeta(EngineExePath, out exeSize, out exeSha);
+            plan.NeedsEngineUpdate = UpdateLogic.NeedsEngineUpdate(plan, inst, exeExists, exeSize, exeSha);
+
+            long pckSize;
+            string pckSha;
+            var pckExists = TryLocalFileMeta(EnginePckPath, out pckSize, out pckSha);
+            plan.NeedsPckUpdate = UpdateLogic.NeedsPckUpdate(plan, inst, pckExists, pckSize, pckSha);
+
+            // NeedsGameUpdate 保留为兼容字段/旧文案：任一游戏组件需要更新即为 true。
+            plan.NeedsGameUpdate = plan.NeedsEngineUpdate || plan.NeedsPckUpdate;
+            plan.NeedsLauncherUpdate = IsLauncherUpdateNeeded(plan.Launcher);
+            return plan.NeedsGameUpdate || plan.NeedsLauncherUpdate;
+        }
+
         private async Task<bool> CheckUpdateAsync(bool startup)
         {
             if (_busy) return false;
@@ -455,224 +919,106 @@ namespace TbaLauncher
 
             try
             {
-                var server = _serverBox.Text.Trim().TrimEnd('/');
-                if (server == "")
+                var central = _centralBox.Text.Trim().TrimEnd('/');
+                if (central == "") central = DefaultCentral;
+                DebugLog("hub latest " + central + "/api/v1/client/pck/latest");
+                var hub = await HubReleaseClient.FetchAsync(_http, central, _rsa, DebugLog);
+                if (!hub.Ok)
                 {
-                    Fail("请先填写服务器地址。");
+                    Fail(hub.Error);
                     return false;
                 }
+                var rel = hub.Release;
+                var policy = hub.Policy;
 
-                DebugLog("GET " + server + "/");
-                var info = await GetJsonAsync(server + "/");
-                if (info == null)
+                var installed = ReadInstallInfo();
+                // PCK 安全策略 + 启动器/游戏 exe 的分组件撤销与防降级判定（纯逻辑，便于测试）。
+                var guardInput = new ReleaseGuardInput
                 {
-                    Fail("连接不上服务器，请检查地址和网络。");
-                    return false;
-                }
-
-                var client = Json.Dict(info, "client");
-                var build = Json.Str(client, "build").Trim();
-                var engine = Json.Str(client, "engine").Trim();
-                var channel = Json.Str(client, "channel").Trim();
-                if (channel == "pin") channel = "follow";
-                if (channel != "follow") channel = "self";
-                var hub = Json.Str(info, "hub_url").Trim().TrimEnd('/');
-                if (hub == "") hub = _centralBox.Text.Trim().TrimEnd('/');
-                if (hub == "") hub = DefaultCentral;
-
-                DebugLog("GET " + server + "/api/v1/client/latest");
-                var serverManifest = await GetJsonAsync(server + "/api/v1/client/latest");
-                if (serverManifest != null)
-                {
-                    var mb = Json.Str(serverManifest, "build").Trim();
-                    if (mb != "" && build != "" && mb != build)
-                    {
-                        Fail("服务器版本信息不一致，请联系服主。");
-                        return false;
-                    }
-                    if (build == "") build = mb;
-                    if (engine == "") engine = Json.Str(serverManifest, "engine").Trim();
-                }
-
-                Dictionary<string, object> manifest = null;
-                var signed = false;
-                var localOnly = false;
-                var policyMin = "";
-                var policyRevoked = new List<string>();
-
-                if (channel == "follow")
-                {
-                    if (hub == "") { Fail("服务器没有提供更新地址，请联系服主。"); return false; }
-                    if (_rsa == null) { Fail("缺少安全检查文件，无法验证官方版本。"); return false; }
-                    if (build == "") { Fail("服务器没有返回游戏版本，请联系服主。"); return false; }
-                    DebugLog("GET " + hub + "/api/v1/client/builds/" + build);
-                    var buildDoc = await GetJsonAsync(hub + "/api/v1/client/builds/" + Uri.EscapeDataString(build));
-                    if (buildDoc == null) { Fail("服务器没有提供这个版本，请联系服主。"); return false; }
-                    if (Json.Bool(buildDoc, "revoked")) { Fail("这个版本已被停用，请检查更新。"); return false; }
-                    var payload = VerifyEnvelope(Json.Dict(buildDoc, "envelope"));
-                    if (payload == null || Json.Str(payload, "kind") != "client-build" || Json.Str(payload, "build") != build)
-                    {
-                        Fail("安全检查未通过，请不要继续；请联系服主。");
-                        return false;
-                    }
-                    manifest = payload;
-                    signed = true;
-
-                    DebugLog("GET " + hub + "/api/v1/client/policy");
-                    var policyDoc = await GetJsonAsync(hub + "/api/v1/client/policy");
-                    if (policyDoc != null)
-                    {
-                        var pp = VerifyEnvelope(Json.Dict(policyDoc, "envelope"));
-                        if (pp == null || Json.Str(pp, "kind") != "security-policy")
-                        {
-                            Fail("安全检查未通过，请联系服主。");
-                            return false;
-                        }
-                        policyMin = Json.Str(pp, "security_min").Trim();
-                        policyRevoked = Json.Strings(pp, "revoked_builds");
-                    }
-                }
-                else
-                {
-                    if (_strict)
-                    {
-                        Fail("你开启了“只允许官方认证版本”，自建服务器无法进入。");
-                        return false;
-                    }
-                    if (serverManifest == null)
-                    {
-                        var local = Json.LoadObject(LocalManifestPath);
-                        if (local == null)
-                        {
-                            Fail("服务器没有提供游戏文件，请联系服主。");
-                            return false;
-                        }
-                        manifest = local;
-                        localOnly = true;
-                        if (build == "") build = Json.Str(local, "build").Trim();
-                        if (engine == "") engine = Json.Str(local, "engine").Trim();
-                    }
-                    else
-                    {
-                        manifest = serverManifest;
-                    }
-                }
-
-                var manifestBuild = Json.Str(manifest, "build").Trim();
-                if (manifestBuild != "" && build != "" && manifestBuild != build)
-                {
-                    Fail("服务器版本信息不一致，请联系服主。");
-                    return false;
-                }
-                if (build == "") build = manifestBuild;
-                if (build == "") { Fail("无法确定游戏版本，请联系服主。"); return false; }
-                if (engine == "") engine = Json.Str(manifest, "engine").Trim();
-                if (engine == "") engine = "4.7";
-
-                var revoked = new List<string>();
-                foreach (var b in Json.Strings(_state, "revoked_builds"))
-                    if (!revoked.Contains(b)) revoked.Add(b);
-                foreach (var b in policyRevoked)
-                    if (!revoked.Contains(b)) revoked.Add(b);
-                if (revoked.Contains(build)) { Fail("这个版本已被停用，请检查更新。"); return false; }
-
-                var floor = "";
-                if (signed)
-                {
-                    floor = MaxBuild(new[]
-                    {
-                        Json.Str(_state, "security_min"), Json.Str(manifest, "security_min"), policyMin
-                    });
-                    if (floor != "" && string.CompareOrdinal(build, floor) < 0)
-                    {
-                        Fail("这个版本太旧，请检查更新。");
-                        return false;
-                    }
-                }
-
-                long seq = 0;
-                if (signed)
-                {
-                    seq = Json.Long(manifest, "build_seq");
-                    if (seq > 0)
-                    {
-                        var prev = FindServer(server);
-                        if (prev != null && Json.Long(prev, "build_seq") > seq)
-                        {
-                            Fail("服务器版本比本地旧，已停止；请联系服主。");
-                            return false;
-                        }
-                    }
-                }
-
-                FileMeta pckMeta;
-                FileMeta exeMeta = null;
-                if (signed)
-                {
-                    var files = Json.Dict(manifest, "files");
-                    if (files == null) { Fail("服务器上的游戏文件不完整，请联系服主。"); return false; }
-                    // 只取 exe 的 sha256/size 用于本地校验，绝不读取或请求 exe.url。
-                    exeMeta = ParseMetaOnly(Json.Dict(files, "exe"));
-                    if (exeMeta == null || exeMeta.Sha256.Length != 64 || exeMeta.Size <= 0)
-                    {
-                        Fail("签名清单缺少游戏程序校验信息，请联系服主。");
-                        return false;
-                    }
-                    // 相对 /downloads/... 是旧清单兼容，拼 server_url，不拼 hub。
-                    pckMeta = ParseFile(Json.Dict(files, "pck"), true, server);
-                }
-                else
-                {
-                    pckMeta = ParseFile(Json.Dict(manifest, "pck"), false, server);
-                }
-                if (pckMeta == null || pckMeta.Urls.Count == 0)
-                {
-                    Fail("服务器上的游戏数据不完整，请联系服主。");
-                    return false;
-                }
-
-                _plan = new LauncherPlan
-                {
-                    Server = server,
-                    Build = build,
-                    Engine = engine,
-                    Signed = signed,
-                    SecurityMin = floor,
-                    BuildSeq = seq,
-                    Pck = pckMeta,
-                    Exe = exeMeta
+                    Release = rel,
+                    Policy = policy,
+                    LocalBuildHighWater = LocalHighWaterSeq(),
+                    LocalLauncherSeq = Json.Long(_state, "launcher_seq"),
+                    LocalEngineSeq = Json.Long(_state, "engine_seq"),
+                    LocalSecurityMin = Json.Str(_state, "security_min").Trim(),
+                    Installed = installed
                 };
-                _plan.Revoked.AddRange(revoked);
-                // 独立保存已验签的 exe 元数据：即使后续 Fail 清掉 _plan，
-                // 下一次“开始游戏”仍然必须按签名哈希校验，不能被绕过。
-                _signedExeMeta = signed ? exeMeta : null;
-
-                var current = CurrentBuild;
-                _activeBuild = current;
-                var hasUpdate = current == "" || string.CompareOrdinal(build, current) > 0;
-                _serverBuild = build;
-                _signed = signed;
-                ApplyUpdateState(hasUpdate);
-                SetConnected(ConnState.Online);
-
-                if (hasUpdate)
+                guardInput.StateRevokedBuilds.AddRange(Json.Strings(_state, "revoked_builds"));
+                guardInput.StateRevokedLaunchers.AddRange(Json.Strings(_state, "revoked_launchers"));
+                guardInput.StateRevokedEngines.AddRange(Json.Strings(_state, "revoked_engines"));
+                var guard = UpdateLogic.EvaluateRelease(guardInput);
+                if (!guard.Ok)
                 {
-                    SetStatus("发现新版本 " + build + "，点“下载更新”下载。", Theme.Accent);
-                    Log("发现新版本：" + build + "（当前 " + (current == "" ? "未知" : current) + "）", Theme.Accent);
+                    Fail(guard.Error);
+                    return false;
                 }
-                else if (current != "" && string.CompareOrdinal(build, current) < 0)
+
+                var plan = new LauncherPlan
                 {
-                    SetStatus("服务器版本 " + build + " 低于本地版本 " + current + "，没有可下载更新。", Theme.Muted);
-                    Log("服务器版本 " + build + " 低于本地版本 " + current + "，没有可下载更新。", Theme.Muted);
+                    Server = _serverUrl,
+                    Build = rel.Build,
+                    Engine = rel.Engine,
+                    Signed = true,
+                    SecurityMin = guard.SecurityMin,
+                    BuildSeq = rel.BuildSeq,
+                    Pck = rel.Pck,
+                    Exe = rel.Exe,
+                    Launcher = rel.Launcher,
+                    PublishedAt = rel.PublishedAt,
+                    LauncherVersion = rel.LauncherVersion,
+                    LauncherSeq = rel.LauncherSeq,
+                    EngineId = rel.EngineId,
+                    EngineSeq = rel.EngineSeq
+                };
+                plan.Patches.AddRange(rel.Patches);
+                plan.Revoked.AddRange(guard.RevokedBuilds);
+                plan.RevokedLaunchers.AddRange(guard.RevokedLaunchers);
+                plan.RevokedEngines.AddRange(guard.RevokedEngines);
+                _plan = plan;
+                _serverBuild = rel.Build;
+                _signed = true;
+
+                // 高水位与撤销列表只增不减：保存失败就 fail-closed。
+                _state["build_seq"] = guard.BuildSeqHighWater;
+                _state["security_min"] = guard.SecurityMin;
+                _state["revoked_builds"] = guard.RevokedBuilds.ToArray();
+                _state["revoked_launchers"] = guard.RevokedLaunchers.ToArray();
+                _state["revoked_engines"] = guard.RevokedEngines.ToArray();
+                _state["launcher_seq"] = guard.LauncherSeqHighWater;
+                _state["engine_seq"] = guard.EngineSeqHighWater;
+                try { Json.Save(StatePath, _state); }
+                catch (Exception ex)
+                {
+                    DebugLog("save high water: " + ex.Message);
+                    Fail("无法保存安全高水位，已停止更新。请检查启动器目录权限。");
+                    return false;
+                }
+
+                _hasUpdate = await Task.Run(() => ComputeNeedsUpdate());
+                ApplyUpdateState(_hasUpdate);
+                SetConnected(ConnState.Online);
+                if (_hasUpdate)
+                {
+                    var parts = new List<string>();
+                    if (plan.NeedsLauncherUpdate)
+                        parts.Add("启动器" + (plan.LauncherVersion != "" ? " " + plan.LauncherVersion : ""));
+                    if (plan.NeedsEngineUpdate) parts.Add("游戏程序 exe");
+                    if (plan.NeedsPckUpdate) parts.Add("游戏数据 PCK");
+                    SetStatus("发现更新（" + string.Join("、", parts) + "），点“下载更新”。", Theme.Accent);
+                    Log("发现更新：" + rel.Build + "（" + string.Join("、", parts) + "）", Theme.Accent);
                 }
                 else
                 {
-                    SetStatus("当前已是最新版本：" + build, Theme.Ok);
-                    if (signed) Log("安全检查通过，当前已是最新版本。", Theme.Ok);
-                    else Log("检查完成：自建服务器，版本未认证，请确认你信任服主。", Theme.Accent);
+                    SetStatus("当前已是最新版本：" + rel.Build, Theme.Ok);
+                    Log("安全检查通过，当前已是最新版本。", Theme.Ok);
                 }
-                if (localOnly) Log("正在使用本地游戏文件。", Theme.Muted);
-                DebugLog("ready build=" + build + " engine=" + engine + " channel=" + channel + " signed=" + signed);
+                DebugLog("ready hub build=" + rel.Build + " seq=" + rel.BuildSeq + " engine=" + rel.Engine +
+                          " patches=" + rel.Patches.Count +
+                          " engine_id=" + rel.EngineId + " engine_seq=" + rel.EngineSeq +
+                          " launcher_version=" + rel.LauncherVersion + " launcher_seq=" + rel.LauncherSeq +
+                          " engine_update=" + plan.NeedsEngineUpdate + " pck_update=" + plan.NeedsPckUpdate +
+                          " game_update=" + plan.NeedsGameUpdate + " launcher_update=" + plan.NeedsLauncherUpdate);
+                _ = RefreshNewsAsync(false);
                 return true;
             }
             catch (Exception ex)
@@ -697,36 +1043,184 @@ namespace TbaLauncher
                 await CheckUpdateAsync(false);
                 if (_plan == null) return;
             }
+            if (IsGameRunning())
+            {
+                Fail("游戏正在运行，请先关闭游戏再更新。");
+                return;
+            }
             SetBusy(true);
             SetStatus("下载更新…", Theme.Accent);
             try
             {
-                var build = _plan.Build;
-                var dest = Path.Combine(VersionsDir, build + ".pck");
-                Log("正在下载游戏数据 " + build + " …", Theme.Muted);
-                var pck = await EnsureFileAsync("游戏数据", _plan.Pck, dest);
-                if (pck == null)
+                // 进入下载前重新判定一次，避免使用过期的组件标记。
+                _hasUpdate = await Task.Run(() => ComputeNeedsUpdate());
+                ApplyUpdateState(_hasUpdate);
+                var plan = _plan;
+                if (plan == null) return;
+                if (!plan.NeedsLauncherUpdate && !plan.NeedsEngineUpdate && !plan.NeedsPckUpdate)
                 {
-                    Fail(string.IsNullOrEmpty(_lastDownloadError)
-                        ? "游戏数据下载失败，请检查网络后重试。"
-                        : _lastDownloadError);
+                    SetStatus("当前已是最新版本：" + plan.Build, Theme.Ok);
+                    Log("当前已是最新版本，无需更新。", Theme.Muted);
                     return;
                 }
-                if (!File.Exists(EngineExePath))
+                var build = plan.Build;
+                var updatedParts = new List<string>();
+                string launcherStaged = null;
+
+                // 1. 启动器：暂存下载并校验；统一在最后启动自更新 helper（保持原行为）。
+                if (plan.NeedsLauncherUpdate && plan.Launcher != null)
                 {
-                    Fail("engine/ 缺少游戏程序，请重新放入完整客户端。");
+                    try
+                    {
+                        var updateDir = SelfUpdate.UpdateDir(AppDir);
+                        Directory.CreateDirectory(updateDir);
+                        var probe = Path.Combine(updateDir, ".write-test");
+                        File.WriteAllText(probe, "ok");
+                        File.Delete(probe);
+                    }
+                    catch (Exception ex)
+                    {
+                        DebugLog("update dir not writable: " + ex.Message);
+                        Fail("启动器目录不可写，无法安装启动器更新。请检查目录权限或以可写位置运行。");
+                        return;
+                    }
+                    launcherStaged = SelfUpdate.StagedPath(AppDir, plan.Launcher.Sha256);
+                    var launcherLabel = plan.LauncherVersion != "" ? "（" + plan.LauncherVersion + "）" : "";
+                    Log("正在下载启动器更新" + launcherLabel + " …", Theme.Muted);
+                    var lr = await EnsureFileAsync("启动器", plan.Launcher, launcherStaged);
+                    if (lr == null)
+                    {
+                        Fail(string.IsNullOrEmpty(_lastDownloadError)
+                            ? "启动器更新下载失败，请检查网络和启动器目录权限。"
+                            : "启动器更新失败：" + _lastDownloadError);
+                        return;
+                    }
+                    if (new FileInfo(launcherStaged).Length != plan.Launcher.Size ||
+                        !string.Equals(HashFile(launcherStaged), plan.Launcher.Sha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Fail("启动器更新包校验失败，已停止安装。");
+                        return;
+                    }
+                    updatedParts.Add("启动器" + launcherLabel);
+                }
+
+                // 2. 游戏程序 exe（engine）与 3. 游戏数据 PCK：按组件分别获取。
+                string exeSource = null;
+                string pckSource = null;
+                if (plan.NeedsEngineUpdate)
+                {
+                    var exeDest = Path.Combine(VersionsDir, build + ".exe");
+                    Log("正在下载游戏程序 exe（engine " + plan.Engine + "）…", Theme.Muted);
+                    var exe = await EnsureFileAsync("游戏程序 exe", plan.Exe, exeDest);
+                    if (exe == null)
+                    {
+                        Fail(string.IsNullOrEmpty(_lastDownloadError)
+                            ? "游戏程序 exe 下载失败，请检查网络后重试。"
+                            : "游戏程序 exe 下载失败：" + _lastDownloadError);
+                        return;
+                    }
+                    if (!await FileMatchesAsync(exe, plan.Exe))
+                    {
+                        Fail("下载后的游戏程序 exe 校验失败，未切换 engine/。");
+                        return;
+                    }
+                    exeSource = exe;
+                    updatedParts.Add("游戏程序 exe");
+                }
+                if (plan.NeedsPckUpdate)
+                {
+                    var pckDest = Path.Combine(VersionsDir, build + ".pck");
+                    pckSource = await AcquirePckAsync(plan, pckDest);
+                    if (pckSource == null)
+                    {
+                        Fail(string.IsNullOrEmpty(_lastDownloadError)
+                            ? "游戏数据 PCK 下载失败，请检查网络后重试。"
+                            : "游戏数据 PCK 更新失败：" + _lastDownloadError);
+                        return;
+                    }
+                    updatedParts.Add(_lastPckIncremental ? "游戏数据 PCK（增量）" : "游戏数据 PCK");
+                }
+
+                if (plan.NeedsEngineUpdate || plan.NeedsPckUpdate)
+                {
+                    var inst = ReadInstallInfo();
+                    // 未变化的组件直接复用 engine/ 里的现有文件（仅更新另一组件）。
+                    if (exeSource == null)
+                    {
+                        exeSource = EngineExePath;
+                        if (!await FileMatchesAsync(exeSource, plan.Exe))
+                        {
+                            Fail("本地游戏程序 exe 与清单不一致，请重新检查更新。");
+                            return;
+                        }
+                    }
+                    if (pckSource == null)
+                    {
+                        pckSource = EnginePckPath;
+                        if (!await FileMatchesAsync(pckSource, plan.Pck))
+                        {
+                            Fail("本地游戏数据 PCK 与清单不一致，请重新检查更新。");
+                            return;
+                        }
+                    }
+
+                    // engine_id/engine_seq：exe 变了以清单为准；exe 未变则清单缺省时保留旧值。
+                    var engineChanged = inst == null || !string.Equals(inst.Engine, plan.Engine, StringComparison.Ordinal);
+                    string newEngineId;
+                    long newEngineSeq;
+                    if (plan.NeedsEngineUpdate || engineChanged)
+                    {
+                        newEngineId = plan.EngineId;
+                        newEngineSeq = plan.EngineSeq;
+                    }
+                    else
+                    {
+                        newEngineId = plan.EngineId != "" ? plan.EngineId : inst.EngineId;
+                        newEngineSeq = plan.EngineSeq > 0 ? plan.EngineSeq : inst.EngineSeq;
+                    }
+                    string error;
+                    if (!InstallEngineBuild(build, plan.Engine, plan.BuildSeq, exeSource, pckSource,
+                            plan.Exe.Sha256, plan.Pck.Sha256, newEngineId, newEngineSeq, out error))
+                    {
+                        Fail(error);
+                        return;
+                    }
+                    _signedExeMeta = plan.Exe;
+                    _activeBuild = build;
+                    _serverBuild = build;
+                    Log("已切换游戏文件：" + build + "（engine " + plan.Engine +
+                        (newEngineId != "" ? "，engine_id " + newEngineId : "") +
+                        (newEngineSeq > 0 ? "，engine_seq " + newEngineSeq : "") + "）", Theme.Ok);
+                    RefreshCurrentVersion();
+                }
+
+                _hasUpdate = await Task.Run(() => ComputeNeedsUpdate());
+                ApplyUpdateState(_hasUpdate);
+
+                if (plan.NeedsLauncherUpdate && launcherStaged != null)
+                {
+                    if (IsGameRunning())
+                    {
+                        Fail("游戏正在运行，已取消启动器更新。");
+                        return;
+                    }
+                    string err;
+                    if (!SelfUpdate.TryStart(AppDir, LauncherPath, launcherStaged,
+                            plan.Launcher.Sha256, Process.GetCurrentProcess().Id, out err))
+                    {
+                        Fail(err);
+                        return;
+                    }
+                    SetStatus("启动器已更新，正在重启…", Theme.Ok);
+                    Log("启动器已更新，正在重启…", Theme.Ok);
+                    DebugLog("self-update helper started");
+                    BeginInvoke(new Action(() => Close()));
                     return;
                 }
-                Log("正在切换到 engine/ …", Theme.Muted);
-                SafeCopy(pck, EnginePckPath);
-                WriteActiveBuild(build);
-                _activeBuild = build;
-                _serverBuild = build;
-                _hasUpdate = false;
-                ApplyUpdateState(false);
-                SaveStateAfterPlay();
-                SetStatus("更新完成：" + build, Theme.Ok);
-                Log("更新完成：" + build, Theme.Ok);
+
+                var doneParts = updatedParts.Count > 0 ? "（" + string.Join("、", updatedParts) + "）" : "";
+                SetStatus("更新完成：" + build + doneParts, Theme.Ok);
+                Log("更新完成：" + build + doneParts, Theme.Ok);
             }
             catch (Exception ex)
             {
@@ -737,9 +1231,146 @@ namespace TbaLauncher
             {
                 SetBusy(false);
                 SetProgress(false, 0, "");
-                RefreshCurrentVersion();
-                UpdatePlayEnabled();
+                if (!_closing)
+                {
+                    RefreshCurrentVersion();
+                    UpdatePlayEnabled();
+                }
             }
+        }
+
+        // ------------------------------------------------------------ 三通道文件获取与增量应用
+
+        private static async Task<bool> FileMatchesAsync(string path, FileMeta meta)
+        {
+            if (meta == null || string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+            try
+            {
+                if (meta.Size > 0 && new FileInfo(path).Length != meta.Size) return false;
+                var sha = await Task.Run(() => HashFile(path));
+                return sha.Length == 64 &&
+                       string.Equals(sha, meta.Sha256, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// 获取目标 PCK：目标已存在且校验通过则直接使用；否则优先匹配当前有效 PCK 的
+        /// tba-delta-v1 增量补丁（匹配 from_size/from_sha256），应用失败/不支持/无匹配时
+        /// 回退下载完整 PCK。成功后 _lastPckIncremental 标记是否走了增量。
+        /// </summary>
+        private async Task<string> AcquirePckAsync(LauncherPlan plan, string pckDest)
+        {
+            _lastPckIncremental = false;
+            var meta = plan.Pck;
+
+            // 目标 PCK 已存在且哈希/大小正确：直接使用，不重复下载或应用补丁。
+            if (File.Exists(pckDest))
+            {
+                SetStatus("校验已有游戏数据 PCK…", Theme.Accent);
+                if (await FileMatchesAsync(pckDest, meta))
+                {
+                    DebugLog("pck exists: " + pckDest);
+                    Log("游戏数据 PCK 已存在且校验通过。", Theme.Muted);
+                    return pckDest;
+                }
+                Log("已有游戏数据 PCK 哈希不匹配，重新获取。", Theme.Accent);
+                try { File.Delete(pckDest); } catch { }
+            }
+
+            // 当前有效 PCK：engine/ 下当前 engine 的 pck（用于匹配增量补丁的来源）。
+            var currentPck = EnginePckPath;
+            long currentSize = 0;
+            string currentSha = "";
+            var hasCurrent = File.Exists(currentPck) && TryLocalFileMeta(currentPck, out currentSize, out currentSha);
+            if (hasCurrent)
+            {
+                // 当前 PCK 已与目标 PCK 一致（例如只是 build 元数据或 engine 变化）：直接复用。
+                if (meta.Size > 0 && currentSize == meta.Size &&
+                    string.Equals(currentSha, meta.Sha256, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(Path.GetFullPath(currentPck), Path.GetFullPath(pckDest), StringComparison.OrdinalIgnoreCase))
+                {
+                    Log("当前游戏数据 PCK 已与清单一致，直接复用。", Theme.Muted);
+                    DebugLog("reuse current pck: " + currentPck);
+                    return currentPck;
+                }
+                SetStatus("检查游戏数据增量补丁…", Theme.Accent);
+                var patch = UpdateLogic.SelectPatch(plan.Patches, currentSize, currentSha);
+                if (patch != null)
+                {
+                    var patchDest = Path.Combine(VersionsDir, plan.Build + ".patch");
+                    Log("发现匹配当前游戏数据的增量补丁：" + patch.FromBuild + " → " + plan.Build +
+                        "（" + patch.Algorithm + "，" + FormatSize(patch.File.Size) + "）", Theme.Muted);
+                    Log("正在下载游戏数据 PCK 增量补丁…", Theme.Muted);
+                    var got = await EnsureFileAsync("游戏数据增量补丁", patch.File, patchDest);
+                    if (got != null)
+                    {
+                        try
+                        {
+                            SetStatus("正在应用游戏数据 PCK 增量补丁…", Theme.Accent);
+                            SetProgress(true, 100, "游戏数据 PCK：应用增量补丁");
+                            var oldPath = currentPck;
+                            var outPath = pckDest;
+                            var expectedSize = meta.Size;
+                            var expectedSha = meta.Sha256;
+                            DebugLog("apply delta patch: from=" + patch.FromBuild + " to=" + plan.Build +
+                                     " old=" + oldPath + " patch=" + got + " out=" + outPath);
+                            await Task.Run(() => DeltaPatch.Apply(oldPath, got, outPath, expectedSize, expectedSha));
+                            if (await FileMatchesAsync(outPath, meta))
+                            {
+                                Log("增量补丁应用成功：" + patch.FromBuild + " → " + plan.Build, Theme.Ok);
+                                DebugLog("delta patch applied: patch_bytes=" + patch.File.Size +
+                                         " full_bytes=" + meta.Size);
+                                _lastPckIncremental = true;
+                                CleanupPatchFiles(patchDest);
+                                // 清理之前可能留下的完整 PCK 分段临时文件。
+                                DeletePart(pckDest + ".part", pckDest + ".part.meta");
+                                return outPath;
+                            }
+                            Log("增量补丁输出校验失败，回退下载完整 PCK。", Theme.Accent);
+                        }
+                        catch (Exception ex)
+                        {
+                            DebugLog("delta patch apply failed: " + ex);
+                            Log("增量补丁应用失败（" + ex.Message + "），回退下载完整 PCK。", Theme.Accent);
+                        }
+                        // 应用失败：清理可能留下的半成品与补丁文件，随后走完整包。
+                        try { if (File.Exists(pckDest)) File.Delete(pckDest); } catch { }
+                        CleanupPatchFiles(patchDest);
+                    }
+                    else
+                    {
+                        Log("增量补丁下载失败，回退下载完整 PCK。", Theme.Accent);
+                        CleanupPatchFiles(patchDest);
+                    }
+                }
+                else
+                {
+                    Log("没有匹配当前游戏数据的可用增量补丁（或算法不受支持），改为下载完整 PCK。", Theme.Muted);
+                }
+            }
+            else
+            {
+                DebugLog("no current pck for delta: " + currentPck);
+            }
+
+            Log("正在下载游戏数据 PCK（完整包）…", Theme.Muted);
+            var full = await EnsureFileAsync("游戏数据 PCK", meta, pckDest);
+            if (full == null) return null;
+            if (!await FileMatchesAsync(full, meta))
+            {
+                _lastDownloadError = "下载后的游戏数据 PCK 校验失败。";
+                Log(_lastDownloadError, Theme.Err);
+                return null;
+            }
+            return full;
+        }
+
+        private static void CleanupPatchFiles(string patchDest)
+        {
+            if (string.IsNullOrEmpty(patchDest)) return;
+            try { if (File.Exists(patchDest)) File.Delete(patchDest); } catch { }
+            DeletePart(patchDest + ".part", patchDest + ".part.meta");
         }
 
         private async Task<string> EnsureFileAsync(string label, FileMeta meta, string dest)
@@ -791,9 +1422,7 @@ namespace TbaLauncher
             {
                 if (_closing) return null;
                 Log("下载地址：" + url, Theme.Muted);
-                Log("下载 User-Agent：" + (string.IsNullOrEmpty(_downloadUserAgent) ? "空（不发送）" : _downloadUserAgent), Theme.Muted);
-                DebugLog("download " + label + " ua=" +
-                         (string.IsNullOrEmpty(_downloadUserAgent) ? "<none>" : _downloadUserAgent) + " url=" + url);
+                DebugLog("download " + label + " url=" + url);
                 SetStatus(label + " 下载中…", Theme.Accent);
                 SetProgress(true, 0, label + "：准备下载");
 
@@ -997,8 +1626,8 @@ namespace TbaLauncher
                 sb.AppendLine("engine/ 里没有找到游戏程序：");
                 sb.AppendLine(check.Path);
                 sb.AppendLine();
-                sb.AppendLine("请使用完整分发包，把游戏程序放回 engine/。");
-                sb.AppendLine("启动器不会自动下载游戏程序。");
+                sb.AppendLine("请点“检查更新 / 下载更新”从 TBA-hub 自动获取完整游戏文件。");
+                sb.AppendLine("如果更新失败，请使用完整分发包，把游戏程序放回 engine/。");
             }
             else
             {
@@ -1010,7 +1639,7 @@ namespace TbaLauncher
                 if (check.ExpectedSize > 0)
                     sb.AppendLine("大小：期望 " + check.ExpectedSize + " 字节，实际 " + check.ActualSize + " 字节");
                 sb.AppendLine();
-                sb.AppendLine("启动器不会自动下载游戏程序。请重新下载完整分发包，不要单独替换 exe。");
+                sb.AppendLine("请点“检查更新 / 下载更新”重新下载并校验三件套；不要单独替换 exe。");
             }
             ShowConfirm(check.Missing ? "缺少游戏程序" : "本地游戏程序校验失败",
                 sb.ToString().TrimEnd(), "知道了", null);
@@ -1048,7 +1677,7 @@ namespace TbaLauncher
             SetStatus("准备中…", Theme.Accent);
             try
             {
-                var expectedExe = _signedExeMeta ?? (_plan != null && _plan.Signed ? _plan.Exe : null);
+                var expectedExe = _signedExeMeta;
                 if (expectedExe != null)
                 {
                     var check = await VerifyEngineExeAsync(expectedExe);
@@ -1135,10 +1764,10 @@ namespace TbaLauncher
         }
 
         // 只按已知的游戏 exe 名精确查询，不再遍历全部进程。
-        private static List<Process> FindGameProcesses()
+        private List<Process> FindGameProcesses()
         {
             var result = new List<Process>();
-            foreach (var name in new[] { "TBA_demo_komeijiv_4.7", "TBA_demo" })
+            foreach (var name in new[] { GamePrefix + _engineName, "TBA_demo" })
             {
                 try { result.AddRange(Process.GetProcessesByName(name)); }
                 catch { }
@@ -1196,6 +1825,8 @@ namespace TbaLauncher
         private void PollPendingInvite()
         {
             if (_busy) return;
+            TryShowPendingNews();
+            if (_confirmOpen || _newsPopupOpen) return;
             string message = null;
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var path in PendingPaths())
@@ -1262,7 +1893,7 @@ namespace TbaLauncher
             Log("收到邀请链接，正在解析：房间 " + room, Theme.Muted);
             try
             {
-                var server = _serverBox.Text.Trim().TrimEnd('/');
+                var server = _serverUrl;
                 var serverId = _inviteServerId;
                 _inviteServerId = "";
 
@@ -1284,33 +1915,14 @@ namespace TbaLauncher
                         Fail("中央返回的服务器地址不是 HTTPS（或本机 HTTP），拒绝自动切换。");
                         return;
                     }
-                    var info = await GetJsonAsync(publicUrl + "/");
-                    if (info == null)
-                    {
-                        Fail("邀请服务器不可达。");
-                        return;
-                    }
-                    var client = Json.Dict(info, "client");
-                    var channel = Json.Str(client, "channel").Trim();
-                    if (channel == "pin") channel = "follow";
-                    if (channel != "follow")
-                    {
-                        Fail("邀请只允许打开已认证（follow）服务器。");
-                        return;
-                    }
-                    var srvHub = Json.Str(info, "hub_url").Trim().TrimEnd('/');
-                    if (srvHub != "" && srvHub != central)
-                    {
-                        Fail("邀请服务器的中央与启动器不一致，拒绝切换。");
-                        return;
-                    }
+                    // server 根不再作为更新/认证来源；邀请只解析该服务器的房间地址。
                     roomDoc = await GetJsonAsync(publicUrl + "/api/v1/rooms/" + Uri.EscapeDataString(room));
                     if (roomDoc == null || Json.Str(roomDoc, "address").Trim() == "")
                     {
                         Fail("房间不存在或服务器不可达。");
                         return;
                     }
-                    _serverBox.Text = publicUrl;
+                    _serverUrl = publicUrl;
                     if (!SaveSettings())
                     {
                         Fail("保存服务器地址失败。");
@@ -1573,7 +2185,12 @@ namespace TbaLauncher
                 var current = Json.Str(_state, "security_min");
                 if (_plan.SecurityMin != "" && (current == "" || string.CompareOrdinal(_plan.SecurityMin, current) > 0))
                     _state["security_min"] = _plan.SecurityMin;
-                _state["revoked_builds"] = _plan.Revoked.ToArray();
+                _state["revoked_builds"] = UpdateLogic.Union(
+                    Json.Strings(_state, "revoked_builds"), _plan.Revoked).ToArray();
+                _state["revoked_launchers"] = UpdateLogic.Union(
+                    Json.Strings(_state, "revoked_launchers"), _plan.RevokedLaunchers).ToArray();
+                _state["revoked_engines"] = UpdateLogic.Union(
+                    Json.Strings(_state, "revoked_engines"), _plan.RevokedEngines).ToArray();
             }
             try { Json.Save(StatePath, _state); }
             catch (Exception ex) { DebugLog("save state: " + ex.Message); }
@@ -1639,17 +2256,6 @@ namespace TbaLauncher
                 u.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return u;
             if ((baseUrl ?? "").Trim() == "") return "";
             return baseUrl.TrimEnd('/') + "/" + u.TrimStart('/');
-        }
-
-        private static string MaxBuild(IEnumerable<string> values)
-        {
-            var result = "";
-            foreach (var value in values)
-            {
-                var s = (value ?? "").Trim();
-                if (s != "" && (result == "" || string.CompareOrdinal(s, result) > 0)) result = s;
-            }
-            return result;
         }
 
         private async Task<Dictionary<string, object>> GetJsonAsync(string url)

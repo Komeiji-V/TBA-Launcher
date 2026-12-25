@@ -1,207 +1,648 @@
 # TBA 启动器 .NET 版测试记录
 
-日期：2026-12-12
-环境：Windows 11（10.0.26300）× 2560×1440 @100%，.NET Framework 4.8，
+## 0.2.5（2026-12-25，公告窗口原生深色标题栏 + 圆角按钮修复）
+
+- 用户反馈：0.2.4 公告“查看全部”按钮四角残留底色，且希望公告使用与主启动器一致的原生
+  窗口顶部（深色标题栏、应用图标、标题、系统窗口按钮）。
+- 版本升级到 `0.2.5`；三通道/自更新/补丁/证书和数据逻辑未改。
+
+### 改动
+
+- `NewsDialogForm` 从 `FormBorderStyle.None` 改回原生 `FixedDialog` 标题栏：使用应用图标
+  `Icon.ExtractAssociatedIcon(Application.ExecutablePath)`，标题“新公告”/“公告”，
+  通过 `DwmSetWindowAttribute(20/19/33)` 应用深色标题栏和圆角窗口外观，与主启动器一致。
+- 移除了内容区里重复的自绘“×”关闭按钮（系统标题栏已有原生关闭按钮），保留底部
+  “查看全部 / 知道了”按钮；ESC 由 `NewsDialogForm.OnKeyDown` 统一关闭。
+- 修复 `NewsButton.OnPaint` 未清空父背景导致圆角外残留亮色底的问题：绘制前
+  `e.Graphics.Clear(Parent.BackColor)`，再绘制圆角填充与边框。
+- 保留 0.2.4 的深色卡片、大标题/大号 Markdown 正文、长正文滚动条与圆角 UI。
+
+### 构建与验证（PASS）
+
+- `launcher_native\build.ps1`（WSL SDK 兜底）：**Build succeeded, 0 warning / 0 error**。
+- 最终 `launcher_native\build\TBA_Launcher.exe` = `dist\TBA_Launcher.exe`：
+  **262,144 字节**，SHA-256
+  `B70709C40B4FBE5E4DBBE8D3A9648F59516F42FE6DF08F407CC79C7B74E2C900`。
+- 用长 Markdown 公告 mock 测试：弹窗窗口标题为“新公告”，顶部为与启动器相同的深色
+  原生标题栏、应用图标与系统关闭按钮；底部按钮为干净圆角，无底色残留。
+  截图：`screenshots/accept-025-markdown-popup.png`。
+- 用户反馈截图中正文位于较下方是用户手动向下滚动所致，不是启动时自动滚动异常。
+- 0.2.4 的 `screenshots/accept-024-markdown-list.png` 仍可查看同一套放大字号/深色卡片
+  的列表布局；0.2.5 对 `NewsForm` 也套用同一原生标题栏基类。
+- 内嵌 production 证书未改（`TBA_release.cer`, 1002 字节, SHA `b7aab...7192`）。
+
+## 0.2.4（2026-12-25，公告弹窗/列表界面美化与字号放大）
+
+- 基线：`9f1733d`（0.2.3 公告 Markdown / 完整正文弹窗）。
+- 用户反馈：公告弹窗和列表显得简陋，正文文字太小。本轮只调整公告界面与排版。
+- 版本升级到 `0.2.4`（`LauncherVersion` / csproj `0.2.4` / `FileVersion 0.2.4.0`），
+  三通道接口、自更新、增量补丁、证书和数据逻辑未改。
+
+### 改动
+
+- 新增 `NewsUi.cs`：公告统一的深色无边框窗口基类 `NewsDialogForm`（带外框、阴影、
+  拖动）、自绘圆角 `NewsButton`、圆角 `NewsCardPanel` 与标题标签样式。
+- 重做 `NewsPopupForm`：
+  - 720×580 无边框深色窗口，Gold 小标题 eyebrow、24px 标题、12px 时间；
+  - 正文放在圆角卡片内，长正文垂直滚动；
+  - 底部“查看全部 / 知道了”为自绘圆角按钮，“知道了”为主色；
+  - “还有 N 条新公告”移到右上角，窗口标题为“新公告”，支持 ESC 关闭与拖动。
+- 重做 `NewsForm`：880×580 无边框深色两栏卡片；左侧自绘列表（更大行高、置顶标记、
+  选中圆角高亮），右侧标题/时间/正文卡片；标题与正文增大。
+- `MarkdownView` 字号明显放大：正文 16px、H1 26px、H2 21px、H3 17px、代码 14px；
+  标题/粗体/列表/引用/代码/链接仍按 Markdown 渲染，HTML/脚本仍作为普通文本。
+- 自动弹窗增加异常 DebugLog（`news popup:`）便于定位弹窗构造失败，不抛出到 UI。
+
+### 构建与测试（PASS）
+
+- `launcher_native\build.ps1`（WSL SDK 兜底）：**Build succeeded, 0 warning / 0 error**。
+- 产物 `launcher_native\build\TBA_Launcher.exe` = `dist\TBA_Launcher.exe`：
+  **262,144 字节**，SHA-256
+  `1D521859408049987C4C56F7163C3F1C45FD04F538AF9A875A5CBF8988C95DD5`；
+  `FileVersion 0.2.4.0` / `ProductVersion 0.2.4`。
+- 用 `test-artifacts/mock/news_mock.py`（长 Markdown 公告）在 clean 临时目录运行 0.2.4：
+  - 自动弹窗实际显示“新公告”（720×580，窗口标题正确），完整正文、约 16px 正文；
+  - 截图可见深色无边框弹窗、卡片、大标题、Markdown 格式与长正文滚动条；
+    截图 `screenshots/accept-024-markdown-popup.png`；
+  - 点击“查看全部”打开 880×580 深色两栏公告列表，左侧为圆角高亮列表项，右侧大标题、
+    时间、Markdown 正文及滚动条；截图 `screenshots/accept-024-markdown-list.png`；
+  - 已读状态写入 `news_state.json`：`initialized=true, read_ids=["101"]`。
+- 内嵌生产证书资源未改（仍为 `TBA_release.cer` 1002 字节，
+  SHA `b7aab040b5a0ead37101f4c79050ef0dc03a658764a1b063f1d57c0badd07192`）。
+- 本轮没有重跑 0.2.3 的真实 hub / mock 图片正文测试；数据与更新逻辑未改。
+
+## 0.2.3（2026-12-25，公告 Markdown + 完整正文滚动弹窗）
+
+### 基线
+
+- 基线：`4bec495`（0.2.2 UI 清理，移除主界面服务器地址输入框）；工作区此前干净。
+- 本轮版本升级：`LauncherVersion = "0.2.3"`，csproj `Version 0.2.3` /
+  `FileVersion 0.2.3.0` / `InformationalVersion 0.2.3`。
+- 未改三通道接口、自更新 helper、PCK 增量补丁、默认 hub/server 或进程名；
+  未改 `SelfUpdate.cs` / `UpdateLogic.cs` / `DeltaPatch.cs`。
+
+### 功能
+
+- 新增 `MarkdownView.cs`：轻量 Markdown 渲染到 `RichTextBox`，支持标题、粗体、
+  斜体、删除线、行内代码、代码块、列表、引用、分隔线、链接文字（显示为
+  `文字 (URL)`）；不解析 HTML、不加载远程图片、不自动打开链接。
+- 公告列表详情 `NewsForm` 从纯文本 `TextBox` 改为 `RichTextBox` + MarkdownView。
+- 新公告自动弹窗改为独立的 `NewsPopupForm`：
+  - 先取最新公告详情，再显示标题、发布时间、**完整正文**（Markdown 格式化）；
+  - 正文区域 `RichTextBox` 垂直滚动，超长内容出现滚动条；
+  - 多条未读仍只弹一次，显示“还有 N 条新公告。”；
+  - 保留“查看全部 / 知道了”，关闭窗口（X）/ESC/知道了/查看全部后由调用方写入已读；
+    `PollPendingInvite` 在公告弹窗打开时暂停处理邀请，避免抢主窗口交互。
+
+### 构建
+
+- 使用 `launcher_native\build.ps1`（临时从 PATH 移除无 SDK 的 Windows dotnet，
+  走 WSL Ubuntu-26.04 `$HOME/tools/dotnet`）：**Build succeeded, 0 Warning(s), 0 Error(s)**。
+- 产物：`launcher_native\build\TBA_Launcher.exe` = `dist\TBA_Launcher.exe`，
+  **260,096 字节**，SHA-256
+  `1F6747861FFA35A3A23DE169B2546D42221566EB346FE70B25F5C1F3EE706047`。
+- `FileVersion 0.2.3.0` / `ProductVersion 0.2.3`；标题栏 `TBA 启动器 0.2.3`。
+- 内嵌资源仍只有 `TbaLauncher.app.ico,TBA_release.cer`；证书 1002 字节、
+  SHA-256 `b7aab040b5a0ead37101f4c79050ef0dc03a658764a1b063f1d57c0badd07192`（production）。
+
+### 公告 Markdown / 长正文弹窗测试（PASS）
+
+本地 `test-artifacts/mock/news_mock.py`（端口 8889，仅测试，不联网、不提交）返回一条
+长 Markdown 公告，列表不含 body，正文由 `/api/v1/news/{slug}` 返回；客户端 clean 临时目录
+只放 0.2.3 exe，`central_url=http://127.0.0.1:8889`：
+
+1. **自动弹窗完整正文**：PASS
+   - 启动后自动出现标题为“新公告”的独立弹窗（非仅提示“有新公告”）；
+   - 显示标题 `Markdown 公告测试`、发布时间、完整正文；
+   - 截图可见一级/二级标题、粗体、斜体、删除线、行内代码、列表、引用、链接文本；
+   - `<script>alert('xss')</script>` 以普通文本原样显示，没有执行；
+   - 链接只显示文字与 URL，不打开网页、不加载图片；
+   - 正文区域显示垂直滚动条（长正文可滚动）；
+   - 截图：`screenshots/accept-023-markdown-popup.png`。
+2. **已读状态**：PASS
+   - 点击弹窗“知道了”后关闭；`news_state.json` 为
+     `{"initialized":true,"read_ids":["101"]}`。
+3. **公告列表 Markdown**：PASS
+   - 通过底部“公告”打开列表，详情读取 `/api/v1/news/markdown-test`；
+   - 右侧正文同样按 Markdown 格式化并带垂直滚动条；
+   - 截图：`screenshots/accept-023-markdown-list.png`。
+4. **真实 Hub 启动回归**：PASS
+   - 0.2.3 在 clean 目录（无外部证书）对真实 TBA-hub 运行：
+     `/pck/latest`、`/policy`、`/engine/latest?engine=4.7` 验签成功；
+     `/launcher/latest` 404 按契约跳过；无崩溃；
+   - 真实 `/api/v1/news?limit=100` 返回 1 条 `test`，详情接口可用；
+     当前公告较短，弹窗完整显示正文。
+   - 真实 hub 目前 `patches=[]`、`launcher/latest=404`（因此当前不会实际触发
+     增量补丁或启动器自更新；能力代码保留，不属本次公告改动）。
+
+### 限制
+
+- 本轮未重跑 0.2.2 的 mock 三通道/自更新/证书回归（相关文件未改；0.2.2 记录保留在下方）。
+- 未用 production 私钥签名 0.2.3 launcher 清单；真实自更新仍需 lead 发布
+  `client-launcher` 后验证；真实增量补丁需要 hub 发布 `patches[]` 后验证。
+- Markdown 是内置轻量渲染器，不追求 CommonMark 全规范；不支持 HTML 渲染、远程图片
+  下载、链接跳转；表格/图片按纯文本形式显示。
+
+## 0.2.2（2026-12-25，内置 production 发布证书）
+
+### 基线与提交
+
+- 覆盖后的 0.2.1 三通道 v2 基线已验证：`MainForm.cs` 的 `LauncherVersion == "0.2.1"`，
+  csproj `Version 0.2.1`，`DeltaPatch.cs` / `UpdateLogic.cs` 存在且可编译。
+- 本地基线 commit：`4f2e530`（`chore: 同步 0.2.1 三通道 v2 源`）；未 push。
+- 0.2.2 只改内置证书、版本号、说明/README/TEST_REPORT 与测试构建；未改三通道接口、
+  `DeltaPatch.cs`、`UpdateLogic.cs`、默认 hub/server 或进程名。
+
+### 0.2.2 构建
+
+- Windows 上 `dotnet --version` 显示只有 runtime、没有 SDK；`build.ps1` 正确走
+  WSL (Ubuntu-26.04) `$HOME/tools/dotnet/dotnet` 兜底（临时从 PATH 移除 Windows dotnet 路径）。
+- 命令：
+
+  ```powershell
+  cd C:\Project\TBA-launcher
+  # 临时从当前进程 PATH 移除 C:\Program Files\dotnet\，让 build.ps1 使用 WSL SDK
+  .\launcher_native\build.ps1
+  ```
+
+  输出：`Build succeeded. 0 Warning(s) 0 Error(s)`。
+- 产物（两处一致）：
+  - `launcher_native\build\TBA_Launcher.exe`
+  - `dist\TBA_Launcher.exe`
+  - **253,952 字节**，
+    SHA-256 `C25D14242D87BB2620E01B592A725F1896AC9448DF57EE7861E4589167207B63`
+  - 版本：`FileVersion 0.2.2.0` / `ProductVersion 0.2.2` / 标题栏 `TBA 启动器 0.2.2`。
+- csproj：`Version 0.2.2`、`FileVersion 0.2.2.0`、`InformationalVersion 0.2.2`；
+  `EmbeddedResource Include="TBA_release.cer" LogicalName="TBA_release.cer"`。
+- `launcher_native/TBA_release.cer` 与 `dist/TBA_release.cer` 相同：1002 字节 DER，
+  SHA-256 `b7aab040b5a0ead37101f4c79050ef0dc03a658764a1b063f1d57c0badd07192`（production）。
+
+### 内嵌证书资源验证（PASS）
+
+- 用 Windows PowerShell 5.1 `ReflectionOnlyLoadFrom` 读取最终 exe 的 manifest resources：
+
+  ```text
+  resources=TbaLauncher.app.ico,TBA_release.cer
+  embedded bytes=1002 sha=b7aab040b5a0ead37101f4c79050ef0dc03a658764a1b063f1d57c0badd07192
+  ```
+
+- 资源名 `TBA_release.cer` 存在，字节数 1002，SHA-256 与 production 证书完全一致；
+  未嵌入 `app.ico` 之外的测试证书/私钥文件。
+
+### 无外部证书运行真实 Hub（PASS）
+
+- 仅把 `TBA_Launcher.exe` 复制到 `test-022-clean/app`（目录内**没有** TBA_release.cer、
+  没有 launcher.json、没有 engine/versions），启动 0.2.2。
+- 窗口标题 `TBA 启动器 0.2.2`，界面显示“安全检查文件已加载（内置）”且右侧“安全检查：
+  已通过”（截图 `screenshots/accept-022-embedded-clean.png`）。
+- 自动检查真实 TBA-hub 0.2.1+ 三通道成功（日志）：
+
+  ```text
+  hub latest https://tba-hub.komeijiv.cn/api/v1/client/pck/latest
+  GET https://tba-hub.komeijiv.cn/api/v1/client/launcher/latest -> HTTP 404
+  launcher/latest 404：中央没有启动器记录，跳过启动器更新
+  hub release build=20261225-0747-5fecf79 seq=202612250747 engine=4.7 launcher=False ... engine_id=4.7-20261225-0747-5fecf79 engine_seq=202612250811 patches=0 policy_seq=202612250747
+  ready hub ... engine_update=True pck_update=True game_update=True launcher_update=False
+  ```
+
+- 结果：没有外部证书不再报“缺少安全检查文件”，production 签名清单验证成功。
+- 限制：真实 hub 的 `/launcher/latest` 目前 404（未发布 launcher），因此真实检查按契约
+  跳过启动器更新；真实引擎/PCK 大文件下载本轮未执行。
+
+### 主界面 UI 清理（2026-12-25，用户反馈后）
+
+- 用户指出主界面的“连接服务器 / 服务器地址”已经无用：0.2.1+ 更新检查只访问 TBA-hub，
+  不再从游戏 server 取版本。
+- 本轮移除主界面 `_serverBox`/`_serverHost` 控件及对应标题/提示输入区域；
+  左栏标题改为“更新中心”，副标题“更新与验签只使用 TBA-hub。”。
+- `server_url` 不参与更新检查；仅保留在 `launcher.json` 和内部 `_serverUrl` 字段中，
+  供邀请链接（旧 `join?room=` 无 server 参数时使用配置；跨服邀请由 hub 解析 public_url）
+  和旧 state 兼容。配置仍会原样保存，不会因 UI 移除而丢失。
+- 重新构建 0.2.2：0 warning / 0 error；exe 大小 253,952 字节、SHA-256
+  `C25D14242D87BB2620E01B592A725F1896AC9448DF57EE7861E4589167207B63`；
+  内嵌资源仍为 `TbaLauncher.app.ico,TBA_release.cer`（1002 字节，
+  production SHA `b7aab...7192`）。
+- 无外部证书干净目录运行 + 真实 hub 三通道检查 PASS（server_url 设为不可达
+  `http://127.0.0.1:1` 仍成功；配置中的 server_url 保留）；截图
+  `screenshots/accept-022-no-server-field.png`。
+- 说明：前面的 0.2.1→0.2.2 helper mock 实测针对清理前的 0.2.2 构建
+  `4AF92D...2F2E133`；清理仅改主界面输入框/布局、settings 读写与邀请读取路径，
+  LoadCert、三通道解析、SelfUpdate 未改，最终构建已重新通过真实 hub 验签检查。
+
+### 外部文件不覆盖内置（PASS）
+
+- 在 exe 同目录放入旧 mock 证书（SHA-256
+  `d99587180a9570f582d473075b600c3ba25726c4c9af2f1d593601dbda715504`），指向真实 hub：
+  - UI 仍显示“内置”（截图 `screenshots/accept-022-external-mock-cert.png`）；
+  - 真实 hub（production 签名）仍验签成功并完成三通道检查，证明使用的是内嵌 production
+    公钥，不是外部 mock 证书。
+- 再把 `central_url` 指向本地 mock-signed v2 hub（`http://127.0.0.1:8878`，使用同一把
+  mock key 签名 pck/policy/engine）：
+
+  ```text
+  envelope signature verify failed
+  FAIL: 更新中心签名校验失败，已停止更新。
+  ```
+
+  结果：外部 mock 证书没有放行 mock-signed 响应；内置 production 证书优先级为权威。
+
+### mock-cert 隔离测试构建与三通道回归（PASS，仅测试）
+
+- 原 0.2.1 package 的 `test-artifacts/launcher-test-net9/` 不在 Windows 副本；本轮没有该
+  纯逻辑 harness，改为最小可复现测试：
+  1. 复制 `launcher_native` 源码到 `test-022-build/src`（发布源码未动）；
+  2. 仅把隔离副本中的 `TBA_release.cer` 替换为 `test-artifacts/mock/TBA_release.cer`；
+  3. WSL `dotnet build -c Release`：0 warning / 0 error，测试 exe SHA-256
+     `0D10A0B004A68BAB21DE9E2B2701F63533BBECBB00AD0C0D0D2D78BEA0994DAA`；
+  4. 用 `test-artifacts/mock/mock_hub_v2.py --port 8878 --launcher` 启动本地 v2 三通道
+     mock（mock key 签名）；测试 exe 单独运行（无外部证书）。
+- 结果（日志）：
+
+  ```text
+  testbuild cert=d99587180a9570f582d473075b600c3ba25726c4c9af2f1d593601dbda715504
+  hub release build=20261225-1200-mock seq=202612251200 engine=4.7 launcher=True
+    launcher_version=0.2.3-mock launcher_seq=202612251201
+    engine_id=4.7-20261225-1200-mock engine_seq=202612251200 patches=0 policy_seq=202612251200
+  ready hub ... launcher_update=True
+  ```
+
+  `state.json` 正确写入 `build_seq/security_min/revoked_builds/revoked_launchers/revoked_engines/
+  launcher_seq/engine_seq`。三通道验签与高水位通过（PASS）。
+- **发布 exe 没有使用 mock 证书**：发布 exe 的嵌入资源哈希仍是 production `b7aab...`；
+  mock 测试证书/私钥只在被 `.gitignore` 忽略的 `test-artifacts/` 与临时隔离构建中。
+
+### 0.2.1 → 0.2.2 自更新兼容性（mock 路径实测 helper，PASS/限制）
+
+- 从本地基线 commit `4f2e530` 构建临时 0.2.1（SHA-256
+  `98A05F58328DBE2929311B1B7CA285F0240613B3D753BA82E8BE8AB48833DA7C`，
+  外部 mock 证书），对同一 mock v2 `--launcher` hub 验证成功：
+  `launcher_version=0.2.3-mock`、`launcher_seq=202612251201`、`launcher_update=True`。
+- 上面的 0.2.2 内置 mock-cert 隔离测试构建也对同一份三通道 launcher 清单验证成功；
+  说明 0.2.1 外部证书路径与 0.2.2 内嵌资源路径能验签同一签名信封形状。
+- **实际执行了 mock 自更新 helper 替换**：在上述 0.2.1 临时 app（exe SHA
+  `98A05F...DA7C`、外部 mock 证书）点击“下载更新”，mock v2 `--launcher` 清单的
+  launcher 文件是清理前 0.2.2 production exe（SHA `4AF92D...2F2E133`）：
+  - 日志：下载启动器/游戏 exe/PCK 到 versions，`self-update helper started`；
+  - 12 秒后旧 PID 54328 消失，新进程 PID 51264 标题 `TBA 启动器 0.2.2`；
+  - `launcher-update.log`：`self-update ok`；目标 exe SHA 变为 `4AF92D...2F2E133`；
+    `update/` 为空，`versions/` 与 state 保持；
+  - 新 0.2.2 进程（内嵌 production 证书）再请求 mock-signed hub 时记录
+    `envelope signature verify failed`，证明替换后使用的是 production 内置证书，
+    mock 证书没有进入新 exe。
+- **限制**：这是用 mock 私钥签署的 launcher 清单 + mock-cert 0.2.1 的兼容性实测，
+  不是 production 私钥签名的真实线上 0.2.1→0.2.2 升级（本轮未打真实签名包）。
+  待 lead 发布 0.2.2 `client-launcher` 后做真实升级复测；`SelfUpdate.cs` 未改。
+- 本轮未重新运行 0.2.1 的 141 项纯逻辑 harness，也未做真实 PCK 增量补丁解码/大文件下载；
+  `DeltaPatch.cs`、`UpdateLogic.cs` 与 0.2.1 基线逐字相同且随 0.2.2 编译 0 warning。
+
+### 0.2.2 文件清单与边界
+
+- 修改：`launcher_native/MainForm.Logic.cs`（LoadCert 内嵌优先、移除主界面服务器控件相关读写）、
+  `launcher_native/MainForm.cs`（版本、移除服务器地址控件/布局）、
+  `launcher_native/MainForm.Paint.cs`（左栏改为“更新中心”）、
+  `launcher_native/launcher_native.csproj`（版本+资源）、
+  `README.md`、`TEST_REPORT.md`、`launcher_native/说明.txt`。
+- 新增：`launcher_native/TBA_release.cer`（production 公钥证书，进 git）。
+- 未改动：三通道接口、DeltaPatch/UpdateLogic、SelfUpdate、默认 hub/server、进程名；
+  未签名、未生成 launcher.manifest.json/signed-launcher.json、未上传 OSS、未发布 Hub、
+  未 git push。
+- `dist/`、`launcher_native/build/`、`test-artifacts/` 仍被 `.gitignore` 忽略；
+  交付 exe 位于 `launcher_native/build/` 与 `dist/`。
+
+## 0.2.1（2026-12-24）
+
+环境：WSL（Ubuntu 26.04）交叉构建 net48；宿主机 .NET SDK 9.0.321 +
+`Microsoft.NETFramework.ReferenceAssemblies 1.0.3`；Docker `mcr.microsoft.com/dotnet/sdk:9.0`
+兜底验证；未运行 WinForms（无 Windows 桌面）。
+
+### 0.2.1 构建
+
+- 命令（宿主机 dotnet，0 warning / 0 error）：
+
+  ```bash
+  cd preview-hub/refs/TBA-launcher-0.2.0/launcher_native
+  export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 \
+    DOTNET_CLI_HOME=$PWD/.dotnet-home NUGET_PACKAGES=$PWD/.nuget \
+    DOTNET_ROOT=$HOME/tools/dotnet TMPDIR=$PWD/.tmp
+  mkdir -p .tmp
+  ~/tools/dotnet/dotnet build launcher_native.csproj -c Release -v:minimal
+  ```
+
+  输出：`Build succeeded. 0 Warning(s) 0 Error(s)`；产物 `bin/Release/net48/TBA_Launcher.exe`。
+- `launcher_native/build.sh` 在本沙箱中宿主 dotnet 的首次 restore 报
+  `mkdirat(".dotnet") EROFS`（沙箱可写路径/XDG 环境问题，非工程问题）；脚本自动走
+  `--no-restore` 成功，且此前也验证过 Docker `mcr.microsoft.com/dotnet/sdk:9.0`
+  兜底成功（均为 `Build succeeded. 0 Warning(s) 0 Error(s)`），产物
+  `launcher_native/build/TBA_Launcher.exe`。
+- 清理 `bin/`、`obj/` 后重新构建可复现同一产物：`launcher_native/build/TBA_Launcher.exe`，
+  **253,952 字节**，
+  SHA-256 `6B2FCC0108FBCC82B4D38224D1B9D449392C622D8876A291BCE8ED168EC469B3`
+  （与 `bin/Release/net48/TBA_Launcher.exe` 一致）。
+- 版本：**0.2.1**（csproj `Version 0.2.1` / `FileVersion 0.2.1.0` /
+  `InformationalVersion 0.2.1`；标题栏常量 `LauncherVersion = "0.2.1"`）。
+- 无第三方依赖，目标 net48；`DeltaPatch.cs`（task-9 提供，703 行）在此 net48 构建中
+  0 warning / 0 error。
+- 注意：`dist/TBA_Launcher.exe` 仍为 0.2.0 旧产物（`/dist/` 被 `.gitignore` 忽略，
+  不在启动器写入范围）；发布时需把 `launcher_native/build/TBA_Launcher.exe` 复制分发。
+- 本版为 v2 清理后的重建（删除旧 `/latest`/bundle/旧全量兼容代码后体积由 256,000 降为
+  253,952 字节）；版本仍为 0.2.1。
+
+### 0.2.1 纯逻辑 / mock hub harness
+
+位置：`test-artifacts/launcher-test-net9/`（被 `.gitignore` 忽略，不随仓库发布）。
+net9.0 控制台程序，链接生产 `Json.cs`/`Models.cs`/`HubRelease.cs`/`UpdateLogic.cs`/
+`DeltaPatch.cs`（`Json.cs` 通过测试侧 `Compat.cs` 提供 net9 版 `JavaScriptSerializer`
+最小实现，生产文件未改）；用自签 RSA 与内存 `HttpMessageHandler` 模拟 TBA-hub
+三通道接口，不依赖网络/真实证书/WinForms。
+
+运行：
+
+```bash
+cd preview-hub/refs/TBA-launcher-0.2.0/test-artifacts/launcher-test-net9
+~/tools/dotnet/dotnet build launcher-test.csproj -c Release
+~/tools/dotnet/dotnet bin/Release/net9.0/launcher-test.dll
+```
+
+结果（日志 `test-artifacts/launcher-test-net9/test-output.log`）：
+**PASS=141，FAIL=0**（退出码 0）。覆盖（v2 清理后，旧 `/latest`/bundle/旧 build.files
+回退相关用例已删除，改为断言直接失败且不请求旧接口）：
+
+1. **三通道拉取**：`/pck/latest` → `/policy` → `/launcher/latest` →
+   `/engine/latest?engine=4.7` 的请求顺序与字段解析；`patches[]`（含相对 URL 解析）、
+   `LauncherVersion/LauncherSeq`、`EngineId/EngineSeq`、policy 撤销列表；全程不请求旧
+   `/api/v1/client/latest`。
+2. **补丁选择**：`from_size`+`from_sha256` 匹配且算法 `tba-delta-v1` 才选中；
+   `zstd-patch-v1`/大小或哈希不匹配/空输入均返回 null；哈希大小写不敏感；
+   `DeltaPatch.Algorithm`/`CanApply` 行为。
+3. **`/pck/latest` 必须成功（404/409/错误均失败，不回退）**：
+   - 404（无记录）、409（已撤销）、500、网络失败、200 坏 JSON 均直接失败，且只请求
+     `/pck/latest` 这一个接口，不再请求旧 `/latest`/policy/launcher/engine；
+   - 旧 `kind="client-build"` → 拒绝（提示需要 `client-pck`）；
+   - 顶层或签名 payload 含废弃字段 `bundle`/`min_engine` → 拒绝；
+   - `files` 出现 `pck` 以外的键（`exe`/`launcher`）→ 拒绝；顶层额外出现
+     `bundle`/`min_engine` 同样拒绝；
+   - 顶层或 payload `revoked`、签名损坏、顶层 build 篡改均拒绝。
+4. **`/launcher/latest`**：
+   - 404（中央没有启动器记录）→ 跳过启动器更新（`Launcher=null`、版本/序号为空），
+     exe/PCK 继续正常处理，仍请求 `/engine/latest`；
+   - 409（已撤销）、500、网络失败、清单类型错误、顶层 version 篡改、签名损坏、
+     顶层/payload revoked、`files` 多余键均直接失败；不请求旧 `/latest`。
+5. **`/engine/latest`**：
+   - 404、409、500、网络失败、清单类型错误、engine 与 PCK.engine 不匹配、顶层 id 篡改、
+     顶层/payload revoked、`files` 多余键、签名损坏均直接失败；不再回退 PCK 清单
+     `files.exe`，不请求旧 `/latest`。
+6. **撤销与验签（policy）**：policy 缺撤销列表字段视为空列表；顶层撤销列表篡改、
+   签名损坏、404、缺少 `security_min` 均拒绝；PCK 顶层 files/patches/protocol 篡改拒绝。
+7. **patches 校验**：`from_build` 重复、等于目标 build、`from_sha256` 非法、patch 缺
+   下载地址均拒绝整份清单；未知 algorithm 允许解析但选择时忽略。
+8. **分组件防降级/撤销（`UpdateLogic.EvaluateRelease`，已去掉 `Legacy` 分支）**：
+   PCK 规则、launcher_seq / engine_seq 高水位回退、本地 installed.EngineSeq 更高、
+   无启动器记录（`LauncherSeq=0`）不参与 launcher 高水位、
+   `revoked_launchers`/`revoked_engines`（policy 与 state 并集）、
+   security_min 下限与三者取最大、撤销并集顺序。
+9. **组件需求判定（`NeedsEngineUpdate`/`NeedsPckUpdate`）**：仅 PCK 更新、仅 engine
+   更新（同 build）、exe 哈希相同但 EngineId 不同、旧安装无 EngineId 按哈希判断、
+   清单无 EngineId 的防御分支、PCK.engine 变化、大小/缺失/无 install.json、空 plan 等。
+10. **真实 Hub 形状（v2 `client-pck`）**：payload 无 `bundle`/`min_engine`、无/空
+    `patches`、顶层浮点 `published_at` 与 payload 整数按数值相等、顶层多出
+    `schema`/`revoked`/`notes` 等字段仍能通过一致性校验。
+11. **状态工具**：高水位只增不减、撤销并集去重/去空/保序、`MaxBuild`。
+
+未在 harness 中执行的部分：`DeltaPatch.Apply` 的真实补丁解码由 task-9 的
+Python+C# 用例（含真实 PCK 还原）覆盖；`AcquirePckAsync`/`InstallEngineBuild` 依赖
+WinForms 文件系统的端到端流程未在 Linux 运行，改为静态核对 + 纯逻辑覆盖。
+
+task-9（delta）最终验证（Docker `mcr.microsoft.com/dotnet/sdk:9.0`）：
+`DeltaPatch.cs` 定稿在 net48 与 net9.0 均 0 warning/0 error；其 C# harness 54/54 通过
+（10 条 Apply 输出 SHA-256 一致；34 条错误输入按预期抛 `InvalidDataException`/
+`IOException`/`ArgumentException`，不产生半成品、不破坏已有 outPath）；真实 PCK
+`20261212→20261224` 补丁 3,668,766 字节（3.43%），Apply 实测 137–154ms，输出
+106,929,716 字节且 SHA-256 与目标一致。v2 清理后用该定稿文件重编 net48 与 harness：
+0 warning/0 error、PASS=141/FAIL=0，构建产物 SHA-256 为
+`6B2FCC0108FBCC82B4D38224D1B9D449392C622D8876A291BCE8ED168EC469B3`。
+
+### 0.2.1 实现摘要（v2 清理后）
+
+- **HubRelease.cs**：只保留三通道拉取与验签；删除 `FetchLegacyAsync`、旧
+  `/api/v1/client/latest`、`client-build`/`client-bundle`/`bundle`/`min_engine`、
+  `Legacy` 与旧 `build.files` 回退。`/pck/latest` 必须成功且
+  `kind=="client-pck"`，顶层一致性字段为 `build/engine/protocol/notes/mandatory/
+  build_seq/security_min/published_at/revoked/files/patches`；签名 payload 出现
+  `bundle`/`min_engine`（顶层或 payload）或 `files` 出现 `pck` 以外键即拒绝；`/launcher/latest`/
+  `/engine/latest` 同样只允许单文件键。`HttpJsonResult` 区分 404/409/坏 JSON/网络/
+  其他状态：`/pck/latest` 任何失败直接失败；launcher 仅 404 跳过；engine 404 也失败。
+  保留 `TopMatches`/`TopFilesMatch`（递归比较 `patches`/撤销列表）、`PatchMeta`、
+  `LauncherVersion/LauncherSeq`、`EngineId/EngineSeq`、`IsSafeId`。
+- **UpdateLogic.cs（新增）**：纯逻辑 `EvaluateRelease`（PCK 规则 + 分量撤销/高水位/
+  security_min；已去掉 `Legacy` 分支，仅 `LauncherSeq=0` 的“无启动器记录”不参与
+  launcher 高水位）、`SelectPatch`、`NeedsEngineUpdate`、`NeedsPckUpdate`、
+  `NextHighWater`、`Union`、`MaxBuild`。
+- **Models.cs**：`LauncherPlan` 含 `Patches`、`LauncherVersion`、`LauncherSeq`、
+  `EngineId`、`EngineSeq`、`NeedsEngineUpdate`、`NeedsPckUpdate`（已删除 `Bundle`/
+  `Legacy`）；`EngineInstallInfo` 含 `EngineId`、`EngineSeq`。
+- **MainForm.Logic.cs**：
+  - `state.json` 写入 `launcher_seq`、`engine_seq`、`revoked_launchers`、
+    `revoked_engines`（保留 `build_seq`/`security_min`/`revoked_builds`/`servers`），
+    写失败 fail-closed；
+  - `ComputeNeedsUpdate` 拆分为三组件；本地大文件哈希按 路径+大小+mtime 缓存；
+  - `DownloadUpdateAsync`：launcher 暂存 → 仅 exe / 仅 PCK / 两者；未变化组件复用
+    `engine/` 现有文件；`install.json`/`versions/<build>.json` 写入
+    `engine_id`/`engine_seq`；`InstallEngineBuild` 确保 `versions/<build>.pck` 存在并
+    清理哈希缓存；保留 engine 目录原子切换、游戏运行中拒绝、helper 自更新；
+  - `AcquirePckAsync`：目标 PCK 已存在直接复用；当前 `engine/` PCK 已与清单一致也直接复用；
+    否则匹配 `tba-delta-v1` 补丁 → 下载补丁 → `DeltaPatch.Apply`（`Task.Run`）→
+    输出再校验；无匹配/不支持/失败清理补丁并回退完整 PCK；日志输出“增量补丁应用成功”；
+  - `CheckUpdateAsync` 去掉 `Bundle`/`Legacy` 与“兼容模式”文案，其余状态保存/日志/
+    组件更新判定与公告/邀请/版本切换逻辑保持。
+- **MainForm.cs / MainForm.Paint.cs**：标题栏/版本 0.2.1；右栏提示三通道+增量；
+  `_lastPckIncremental` 标记。
+- **DeltaPatch.cs**：由 task-9 提供，启动器只调用接口，未修改。
+- **README.md / launcher_native/说明.txt / TEST_REPORT.md**：移除旧 hub/旧 `/latest`/
+  bundle/旧 build.files 兼容描述，改为 v2 三通道唯一流程、404/409 行为与手动分发说明。
+
+代码 diff 统计（v2 清理，相对已提交的 0.2.1 基线 `2f81d78`；不含 gitignore 测试资产）：
+
+ ```
+ README.md                         | 113 ++++++------
+ TEST_REPORT.md                    | 189 ++++++++++---------
+ launcher_native/HubRelease.cs     | 371 ++++++++++++++------------------------
+ launcher_native/MainForm.Logic.cs |  10 +-
+ launcher_native/Models.cs         |   2 -
+ launcher_native/UpdateLogic.cs    |  41 ++---
+ launcher_native/说明.txt           |  19 +-
+ 7 files changed, 336 insertions(+), 409 deletions(-)
+ ```
+
+（task-10 的 0.2.1 三通道/增量实现与 `DeltaPatch.cs` 已提交为 `2f81d78`；本次 v2 清理只改
+上述 7 个文件。`test-artifacts/launcher-test-net9/` 被 `.gitignore` 忽略；`DeltaPatch.cs`、
+`MainForm.cs`、`MainForm.Paint.cs`、`launcher_native.csproj` 本次未改动。）
+
+### 与 v2 清理契约的静态核对
+
+对照 `preview-hub/refs/split3-cleanup.md` 第 2、6 节：
+
+- `client-pck`：payload 无 `bundle`/`min_engine`/`exe`/`launcher`；`files` 只允许
+  `pck`；`patches[]` 字段与 Hub `PatchPayload` 一致（from_build/from_sha256/from_size/
+  algorithm/urls/sha256/size）；`published_at` 顶层为浮点、payload 为整数时按数值比较；
+  顶层多出的 `schema`/`revoked` 不参与或只做独立校验。
+- `/pck/latest`：404（无记录）/409（已撤销）/其它错误/网络/坏 JSON 均直接失败；
+  不再请求 `/latest`（该接口在 Hub 已删除，访问应 404）。
+- `/launcher/latest`：404（无记录）跳过启动器更新；409（已撤销）/其它错误失败；
+  不再读取旧 `build.files.launcher`。
+- `/engine/latest?engine=`：404/409/其它错误失败；不再读取旧 `build.files.exe`。
+- `UpdateLogic`：无 `Legacy` 分支；所有拉取均按分组件高水位/撤销校验。
+- 保留的三通道、PCK 增量、自更新、公告、版本切换、单实例、engine-only/PCK-only 更新
+  代码未删除或降级。
+
+### 未完成 / 需 Windows 实测项
+
+1. 真实 Windows 上三通道更新端到端：仅 engine 更新（PCK build 不变）、仅 PCK 更新、
+   两者同时更新、三组件同时更新；`state.json` 新字段与 `install.json` 的
+   `engine_id`/`engine_seq` 落盘核对。
+2. 真实 PCK 增量补丁端到端：`make_pck_patch.py --algorithm tba-delta-v1` 生成的补丁经
+   Hub 清单下发 → 启动器 `AcquirePckAsync` 选择/下载/应用/校验 → 日志“增量补丁应用成功”；
+   以及 zstd 旧补丁/损坏补丁/无匹配补丁回退完整 PCK 的实际表现。
+3. 自更新：0.2.1 需要从完整包手动分发一次（旧 `/latest` 已删除，0.2.0 无法自动升级）；
+   0.2.1 → 更高版本经 `/launcher/latest` 自更新；helper 回滚、游戏运行中拒绝、
+   `update/` 不可写报错。
+4. 版本管理切换后 `engine_id`/`engine_seq` 恢复与再次更新；公告/邀请/单实例/高 DPI
+   右栏新提示文本换行与布局。
+5. 真实云端大文件下载/断点续传（本轮未联网下载真实 PCK/exe）；线上 Hub 需已按 v2 清理
+   契约发布 `client-pck` 与 `/launcher/latest`、`/engine/latest`（无记录时分别按
+   失败/跳过/失败处理）。
+6. `dist/TBA_Launcher.exe` 与 `dist/SHA256.txt` 未更新为 0.2.1（由 lead/发布侧在
+   Windows 分发时替换并重算）。
+
+---
+
+# 附录：0.2.0 历史测试记录（2026-12-20，仅历史留档）
+
+> 说明：以下为 0.2.0 发布时的历史记录；其中旧 `/api/v1/client/latest`、bundle、
+> 旧全量清单（build 内嵌 launcher/exe）等旧接口/字段已在 v2 清理中全部移除，
+> 0.2.1 不再读取或依赖它们，本附录仅作历史留档。
+
+环境：Windows 11（10.0.26300）× 2560×1440，.NET Framework 4.8，
 用 WSL 里的 .NET SDK 9 交叉构建。
 
-## 构建
+## 0.2.0 构建
 
 - `dotnet build launcher_native.csproj -c Release`：**成功，0 warning / 0 error**。
-- `launcher_native\build.ps1`（Windows 无 SDK 时走 WSL）：**成功**。
-- 产物：`TBA_Launcher.exe`，198,656 字节，SHA256
-  `27E55FE8B151A33CBCC56DFABE97A641D6285F592493960F7A55963598862B57`。
-- 版本：**0.1.3**；标题栏和文件版本均为 0.1.3。
-- 图标：透明无金边 B 方案（16/24/32/48/64/128/256 多尺寸），四角 alpha=0。
+- 版本：**0.2.0**（FileVersion `0.2.0.0`、ProductVersion `0.2.0`、标题栏 0.2.0）。
+- 最终产物：`dist/TBA_Launcher.exe`，229,376 字节，
+  SHA256 `376B9B24FD0EDF51C0131141B02CEA5CF780AA5767094D14100FD8FD47349AC9`。
+- 无第三方依赖，目标 net48。
 
-## 2026-12-12 0.1.3：自定义 UA / 多线程下载
+## 本轮实现摘要
 
-### 自定义 UA
+- 只从 hub 的 `/api/v1/client/latest`、`/api/v1/client/policy` 获取更新；
+  bundle/client/policy 三个信封均用内置证书做 RSA-SHA256 验签，顶层字段只做一致性校验。
+- 三件套（`files.launcher` 可选、`files.exe`、`files.pck`）按 `urls[]` 顺序下载；
+  exe+pck 先下载到 `versions/`、校验，再在游戏未运行时以暂存目录原子切换
+  `engine/`。engine 名由签名 payload 驱动，不再硬编码 4.7。
+- policy 必验签；执行 `security_min`、`revoked_builds`、`build_seq` 回退拒绝；
+  `state.json` 高水位只增不减，撤销列表取并集，写入失败 fail-closed。
+- 移除下载 User-Agent 输入/保存/默认值及请求头逻辑；旧 `download_user_agent`
+  字段被忽略。下载层保留 4 线程分段、`.part.N`/meta 续传、If-Range、重试。
+- 公告入口/列表/正文、首次基线、未读 ID 持久化（最多 200）、自动弹窗、
+  多条提示、游戏运行中延迟、失败静默。
+- 自更新 helper：staged 校验、父 PID 等待、备份+`File.Replace`、新 exe 启动、
+  失败回滚、互斥量、延迟清理 helper 副本；只替换 `TBA_Launcher.exe`。
 
-- `launcher.json` 没有 `download_user_agent`：默认 `pan.baidu.com`；
-- 显式写空字符串：**不发送 User-Agent**；
-- 高级设置新增“下载 User-Agent”输入框，清空并保存即不发送；
-- 只影响 pck 下载，API 请求仍用默认；
-- 实测：
-  - 默认/自定义 `pan.baidu.com` 下载成功；
-  - `curl/8.5.0` → 403，提示 UA 必须为 `pan.baidu.com`；
-  - 空字符串 → 日志 `ua=<none>`，403，确认没有发送 UA。
+## 真实 TBA-hub HTTPS 检查（2026-12-20）
 
-### 多线程下载
+- 临时客户端 `server_url` 设为不可达的 `http://127.0.0.1:1`，`central_url` 留空。
+- 启动器仅发出 hub HTTPS 请求；内置正式 `TBA_release.cer` 验证成功：
+  - build `20261212-2045-f2fe4ca`，`build_seq 202612122045`，engine `4.7`；
+  - `security_min 20261212-2045-f2fe4ca`，policy seq 相同；
+  - 当前真实签名 files **没有 launcher**，因此 `launcher_update=False`，符合旧 build 跳过自更新；
+  - 真实 hub 检查成功，server 不可达不阻塞更新检查（`screenshots/mock-hub-check.png` 为同版 UI 的 mock 对应态）。
+- **真实文件服务当前故障**：`cloud.komeijiv.cn` 的 pck 链接（包括带旧 UA 与默认/无 UA）
+  均返回 HTTP 500；因此本轮未能完成真实云端大文件下载、真实断点续传、真实自更新。
+  需要 hub 恢复文件服务并发布 `files.launcher` 后复测。
+- 真实 hub 的 `/api/v1/news?limit=100` 当前返回 HTTP 404（openapi 也无 news 路由）；
+  启动器静默记录到 launcher.log 的下次重试，不阻塞检查、不影响状态；
+  公告行为在下面的 mock hub 验收。需要服务端补充公告接口。
+- 真实 hub 请求通过 Windows 系统网络设置（HttpClient 默认代理）成功；未提供
+  独立强制代理测试记录。
 
-- 默认 4 线程分段 Range 下载，单文件小于 8 MB 时仍走单线程；
-- 分段文件 `versions/<build>.pck.part.0..3`，元数据 `.part.meta` 记录
-  `mode=segmented`、段数、总大小、ETag/Last-Modified；
-- 下载中杀进程后重启：4 个分段各自 Range 续传，合并后 SHA-256 校验通过；
-- 实测真实 signed pck：4 段约 104 MB，4 秒左右完成（网络条件相关），
-  最终 hash `0517862a...b61b7d`；
-- 服务器不支持 Range 时自动回退单连接。
+## Mock hub 验收（本地签名，测试证书，非生产信任根）
 
-## 历史：2026-12-12 下载层 / 本地 exe 校验
+测试脚本与资产在未提交的 `test-artifacts/mock/`；每次测试的客户端均在单独临时目录，
+使用内置测试证书的副本，不修改 `G:\PC\TBA` 用户真实客户端。
 
-### 结论
+### 更新源、验签和安全策略
 
-下载层已支持网盘 UA、绝对/相对 URL、302 手动跟随、Range 断点续传、If-Range
-（ETag，取不到时回退 Last-Modified）、TLS 1.2 和错误分类。启动器不再请求
-`files.exe.url`，游戏启动前用签名清单的 exe sha256/size 校验本地文件；校验失败
-会弹窗拒绝启动，不会自动下载 exe。
+1. **server 不可达仍从 hub 检查**：真实 hub 和 mock 场景均通过（server_url 指向不可达端口）。
+2. **旧 engine 更新到新 engine**：
+   - 旧 `engine/TBA_demo_komeijiv_4.7.{exe,pck}` → 新 build `20261220-0002-new`、seq 2、engine 4.8；
+   - 下载 `files.exe`、`files.pck`，分别校验 180,000 / 300,000 字节和 SHA-256；
+   - 新 engine 文件为 `TBA_demo_komeijiv_4.8.exe/pck`，`install.json`、`engine.txt`、`version.txt`、
+     `versions/20261220-0002-new.{exe,pck,json}` 一致（`screenshots/mock-hub-updated.png`）；
+   - 旧 exe 被保存到 `versions/20261220-0001-old.exe`，版本管理切回 4.7 后文件名/pck/元数据同步恢复
+     （`screenshots/mock-versions.png`）。
+3. **已是最新**：再次检查 `game_update=False / launcher_update=False`，不重复下载。
+4. **旧 build 没有 files.launcher**：`launcher=False`、`launcher_update=False`，仅更新游戏；
+   首个带 launcher 的 mock 场景才触发 `launcher_update=True`。
+5. **多镜像回退**：exe 的第一个 URL 返回 404，按顺序尝试第二个 URL 成功并完成安装。
+6. **SHA/size 篡改**：
+   - 传输的 exe 首字节被改：提示“下载文件 SHA-256 校验失败”，engine 目录为空，未切换；
+   - pck 少 10 字节：提示“下载文件大小不匹配…已删除临时文件”，engine 目录为空，
+     exe 已存于 versions/ 但未安装（不会留下半套 engine）。
+7. **安全策略拒绝（均不提高高水位/不改 state）**：
+   - `policy_revoked` 含目标 build：拒绝“这个版本已被更新中心停用”；
+   - `security_min` 高于目标 build：拒绝；
+   - state 高水位高于 hub `build_seq`：拒绝降级；
+   - `policy_seq` 低于本地高水位：拒绝降级；
+   - 篡改 client envelope 的 sig：签名校验失败；
+   - 篡改顶层 `client.build`：顶层字段与签名内容不一致，拒绝。
+8. **分段续传**：
+   - 10 MiB × 2 限速 mock，4 线程分段，下载 exe 约 3 MiB 时强制结束进程；
+   - 保留 `versions/20261220-0020-big.exe.part.0..3` 与 `.part.meta`；
+   - 重启后再次点击下载：4 段续传 → 合并校验 → 下载 pck → 安装
+     `TBA_demo_komeijiv_4.9.exe/pck`（并验证 10 MiB 文件及 install.json 哈希）。
 
-### 7 条验收结果
+### 公告
 
-1. **真实云链接下载 pck：通过**
-   - `https://cloud.komeijiv.cn/d/TBA-releases/TBA_demo_komeijiv_20261210-2026-1448598.pck`
-   - 302 → bjbgp01.baidupcs.com，UA `pan.baidu.com`
-   - `versions/20261210-2026-1448598.pck` = 104,629,880 字节
-   - SHA256 = `0517862a80ee7a5e35f702de083c2ae696bb1f5d9e06dc86e2f4ef3dc4b61b7d`
-   - `engine/` 副本哈希一致，版本文件写入 `20261210-2026-1448598`。
+1. **首次基线**：列表有置顶旧公告、历史公告二、最新公告（按 published_at 最新为“最新公告”，
+   但 API 顺序置顶旧公告在前）。弹窗只显示“最新公告”，不显示置顶旧公告/历史公告；
+   关闭后 `news_state.json` 的 `initialized=true`，三个 ID 全部在 `read_ids`
+   （`screenshots/mock-news-baseline.png`）。
+2. **新公告**：加入 A/B 两条未读后刷新，弹窗显示 B（published_at 最新）及
+   “还有 1 条新公告”，按钮“查看全部 / 知道了”（`screenshots/mock-news-new.png`）。
+   点“知道了”后两条新 ID 写入已读；再次检查不重复弹。
+3. **置顶旧公告不重复**：后续列表始终包含已读的 pinned 旧公告，未再次弹窗。
+4. **手动公告入口/正文**：底部“公告”打开独立纯文本窗口，选择条目按需请求
+   `/api/v1/news/{slug}`；列表显示标题/时间/置顶，正文显示纯文本（`screenshots/mock-news-list.png`）。
+5. **游戏运行中不弹**：用名为 `TBA_demo` 的占位进程模拟游戏运行；刷新后只增加未读计数，
+   不弹窗、不标记（`screenshots/mock-news-game-running.png`）；结束占位进程后由 timer
+   自动弹出，仍未标记（`screenshots/mock-news-after-game.png`）。
+6. **请求失败**：真实 hub `/api/v1/news` 404 时启动器记录 debug 日志，没有创建/改写
+   news_state，不影响更新检查；mock 断连场景同样静默。
 
-2. **错误 UA：通过**
-   - `download_user_agent` 改成 `curl/8.5.0` 后，302 到网盘返回 403；
-   - 启动器显示/记录：`网盘拒绝下载：User-Agent 必须为 pan.baidu.com（当前 UA：curl/8.5.0）`；
-   - 没有静默重试，没有落盘 pck。
+### 自更新
 
-3. **断点续传：通过**
-   - 下载到约 46 MB 时杀启动器，`.part` 保留；
-   - 重启后请求 Range，百度返回 **206**，最终文件 104,629,880 字节、哈希正确；
-   - UI 版本用 `If-Range: Last-Modified` 回退；独立下载器测试在首次 206 中拿到
-     `ETag: ae976cfd...`，重启日志确认发送 `If-Range: ae976cfd...`，仍为 206。
+1. **成功**：签名 build 带 `files.launcher`（目标为有效 exe，SHA 与当前不同）；
+   - 当前启动器下载 staged 到 `update/TBA_Launcher.<sha>.exe`，校验 size/SHA；
+   - 复制当前 exe 为 helper，启动 `--apply-self-update`，父进程退出；
+   - helper 等到父 PID 退出后 `File.Replace`，新 exe 进程启动；
+   - `launcher-update.log` 记录 `self-update ok`，目标 SHA 变为清单 SHA；
+   - 重启后自动检查为 `launcher_update=False`，无升级循环；
+   - 6 秒后 `update/` 临时目录和 helper 副本被清理；备份被 helper 删除。
+2. **失败回滚**：staged 是签名清单指向的、哈希匹配但不可执行的随机字节 exe；
+   helper 启动失败后记录“new launcher start failed… rollback done”，
+   旧 exe 的 SHA 恢复，旧进程重新启动，`update/` 被清理；后续检查仍看到
+   launcher 有更新但不自动重复执行。
+3. **目录不可写报错**：用同名文件占据 `update` 路径模拟不可创建；
+   下载前检测给出明确错误“启动器目录不可写，无法安装启动器更新…”，不退出、不替换。
+4. **0.1.3 不能自更新**：0.1.3 无 `--apply-self-update` 支持；本版本 0.2.0 是首个支持
+   自更新的版本，需要完整包手工分发一次。
+5. **游戏运行中**：自更新前检查 `IsGameRunning()`，并拒绝；engine 更新同样拒绝。
 
-4. **旧格式相对 URL：通过**
-   - mock 清单返回 `pck.url = /downloads/missing.pck`；
-   - 启动器解析为 `http://127.0.0.1:8765/downloads/missing.pck`，收到 404；
-   - 提示“下载链接已失效（HTTP 404），请联系服主更新清单。”，无崩溃。
+## 代码残留与安全边界
 
-5. **目标 server 全流程：通过（服务端短暂 502，恢复后复测）**
-   - 测试期间 `tba-server.komeijiv.cn` 和 hub 曾分别返回 502 / 404，hub 升级到 0.2.0；
-   - 服务端恢复后复测：`signed=True`，signed payload 的 pck 是绝对云链接；
-   - 启动器 302 → 206 下载 104,629,880 字节 pck，SHA-256 校验通过；
-   - 点击开始游戏，真实 exe（c42eb5...）校验通过，游戏进程启动（pid=38256）；
-   - 故障期间另外用测试证书 + 本地签名 mock 跑过同样的 follow 检查、exe 校验和启动。
-
-6. **本地 exe 完整性：通过**
-   - 正常分发包：`exe verify ok cache=False`，游戏启动；
-   - 同一文件再次启动：`exe verify ok cache=True`，不重复算 109 MB 哈希；
-   - 改 1 个字节：弹窗“本地游戏程序校验失败（文件可能被替换或损坏）”，显示
-     期望/实际 SHA-256、路径、大小；拒绝启动；恢复 exe 后重新校验通过；
-   - 删除 exe：弹窗“缺少游戏程序”，明确使用完整分发包，未发出 exe 下载请求。
-
-7. **不请求 exe.url：通过**
-   - 代码只解析 `files.exe.sha256/size`，不保存/请求 exe.urls；
-   - 真实 signed payload 里 exe URL 已是
-     `https://cloud.komeijiv.cn/d/TBA-releases/TBA_demo_komeijiv_4.7.exe`，
-     但启动器日志只有 `/`、`/api/v1/client/latest`、`/builds/...`、`/policy`
-     和 pck 下载，没有请求该 exe URL；
-   - 本地签名 mock 的请求日志同样没有访问清单里的 fake exe URL。
-
-### 服务端字段/目录差异（未改服务端）
-
-- 测试期间 game server 502、hub 0.2.0 旧 `/builds/<build>`/`/policy` 404；
-  服务端恢复后均 200，真实 signed build 可用。这属于服务端瞬时状态，不是启动器问题。
-- 恢复后的 signed payload 使用绝对云 URL；game server `/api/v1/client/latest`
-  仍是旧结构（`exe.url`、`pck.url`），但 URL 已是绝对云地址；启动器忽略 exe.url。
-- 实际客户端目录是 `engine/`（G:\PC\TBA）；启动器只读取 `engine/`。
-- 百度 206 的 ETag 在 `response.Headers.ETag` 首次读不到，已增加 header 回退；
-  取不到时用 Last-Modified 作为 If-Range。独立测试确认最终可发送
-  `If-Range: ae976cfd...`。
-
-### 测试截图
-
-- 云下载完成：`screenshots/accept-download-done.png`
-- 真实 signed 下载/启动：`screenshots/accept-real-signed.png`
-- 0.1.3 主界面（UA 输入框）：`screenshots/accept-main-013.png`
-- 空 UA 403：`screenshots/accept-ua-empty.png`
-- 自定义 curl UA 403：`screenshots/accept-ua-curl.png`
-- 4 线程分段下载：`screenshots/accept-multithread.png`
-- 分段续传完成：`screenshots/accept-segment-resume.png`
-- 错误 UA 403：`screenshots/accept-ua-403.png`
-- 旧相对链接 404：`screenshots/accept-relative-404.png`
-- 续传中断点：`screenshots/accept-resume.png`
-- 本地签名 mock：`screenshots/accept-signed-mock.png`
-- exe 校验通过：`screenshots/accept-exe-pass.png`
-- exe 校验失败：`screenshots/accept-exe-fail.png`
-- exe 缺失：`screenshots/accept-exe-missing.png`
-- exe 缓存命中：`screenshots/accept-exe-cache.png`
-
-## 历史记录（2026-12-05）
-
-以下“本轮修改/实测项”为旧版本记录，保留作回归对照。
-
-
-## 本轮修改
-
-- 启动游戏后不再自动最小化启动器（`WindowState = Minimized` 已移除）；
-  用改名休眠程序模拟游戏实测，启动后窗口 `showCmd=1`（普通），游戏进程正常运行。
-- `tba://` 不再启动自动注册：只有用户点“注册 tba:// 邀请链接”才写 HKCU；
-  启动时实测注册表保持原值不变。
-- “删除注册”按钮改为：只要 HKCU 下存在 `tba` 键就可用，不再要求当前路径已注册；
-  旧位置留下的注册也能在新位置删除。
-- 单实例只写启动器同目录的 `invite.pending`，不再写 `%TEMP%`；
-  实测启动后 `%TEMP%\TBA_Launcher.pending` 不存在。
-- 游戏进程检测不再 `Process.GetProcesses()` 全量遍历，改为按
-  `TBA_demo_komeijiv_4.7` / `TBA_demo` 精确名称查询，并跟踪自己启动的 PID；
-  用改名休眠程序实测能正确拦截“开始游戏”。
-- 版本列表当前行的绿色竖线已移除，只保留绿色的“当前版本”文字。
-- 清理冗余：移除未使用的 `LauncherPlan` 字段、未使用的 exe 清单解析、
-  `_bodyRect`、`Theme.SF`、`Theme.InputBg` 等；构建仍是 0 warning / 0 error。
-- 补齐滚动条轨道绘制；日志超过 400 条裁剪后重建换行缓存；补全 exe 的公司/产品/版权信息。
-
-## 实测项
-
-| 项目 | 结果 | 说明 |
-| --- | --- | --- |
-| 启动 + 自动检查更新 | 通过 | 连接 `https://tba-server.komeijiv.cn`，验签 `signed=True` |
-| 安全检查 | 通过 | 证书加载、RSA-SHA256 验签、`build_seq` / `security_min` 路径正常 |
-| 下载更新 | 通过 | 真实下载 98,491,616 字节 pck，SHA-256 校验后复制到 `engine/` |
-| 版本号“有更新”高亮 | 通过 | 无更新时恢复普通按钮；切回旧版本后重新显示“有更新/下载更新” |
-| 版本管理覆盖层 | 通过 | 主窗口内覆盖层；窗口缩放时重新居中 |
-| 版本列表多行 | 通过 | 10 个版本时正常滚动、按钮不重叠 |
-| “使用”切换版本 | 通过 | 复制到 `engine/`、`version.txt` 更新、列表立即刷新 |
-| 当前版本不可删 | 通过 | 当前行“使用/删除”均禁用 |
-| 删除确认 + 实际删除 | 通过 | 自绘确认框；确认后 pck 从 `versions/` 删除 |
-| 左侧滚轮 | 通过 | 高级设置展开后可滚动到底，保存按钮固定 |
-| 左侧拖动滑块 | 通过 | 拖到底/顶，内容跟随，保存按钮固定 |
-| 点击滚动条轨道 | 通过 | 最小窗口下点击轨顶翻页到顶部 |
-| 窗口缩放 | 通过 | 780×540 最小客户区无裁切；最大化布局正常 |
-| 保存按钮固定 | 通过 | 高级设置展开/收起、滚动时始终在卡片底部 |
-| 日志自动到底 | 通过 | 追加日志后滚到最大 offset，最后一行完整可见 |
-| 日志滚轮 | 通过 | 日志面板独立滚动，滚动条自绘 |
-| 单实例 / 同目录 pending | 通过 | 第二次启动只写启动器目录并退出（exit 0），原窗口保留；`%TEMP%` 无 pending |
-| 邀请重复消息去重 | 通过 | 5 秒内相同消息只处理一次；`testdup3` 只产生 1 次房间请求 |
-| 启动游戏后不自动最小化 | 通过 | 改名休眠程序模拟游戏，启动后窗口保持普通（showCmd=1） |
-| 版本列表无绿色竖线 | 通过 | 当前行只保留绿色“当前版本”文字 |
-| 日志 400 条裁剪 | 通过（代码） | 裁剪时重建日志换行缓存，避免旧行残留 |
-| tba:// 手动注册 | 通过 | 启动不写注册表；点按钮后才写入 HKCU，测试结束已恢复原值 |
-| 旧位置 tba 注册可删除 | 通过 | 把命令指向 `C:\OldLocation\...`，新位置“删除注册”可用，删除后 `tba` 键不存在 |
-| 精确进程检测 | 通过 | 用改名的休眠程序模拟游戏，开始游戏被正确拦截 |
-| 100% 布局 | 通过 | 860×600 截图见 `screenshots/main-100.png` |
-| 150% 布局 | 通过（强制缩放） | `--uiscale=1.5`，1290×900；见 `screenshots/scale-150.png` |
-
-## 未完整实测
-
-- **邀请链接端到端**：需要真实存在的房间和游戏进程；代码路径已移植（房间查询、follow
-  校验、`--invite-room/--server` 参数、游戏运行中确认框），但没有可用房间做完整实测。
-- **真实开始游戏 / 不自动最小化**：用休眠假进程验证了启动流程、防重复检测和“不最小化”；
-  但没有用真实游戏验证游戏侧接收 `--invite-room/--server` 参数。
-- **真实 150% 显示器**：本机两块屏都报告 96 DPI，用 `--uiscale=1.5` 验证布局缩放。
-
-## 已知外观问题
-
-- DWM 深色标题栏属性在本机返回成功但系统仍画浅色标题栏；窗口内容全部深色自绘。
-- 抓屏工具对输入框 ClearType 文字有几率拍成黑字，实机为白色（用户已确认）。
-- 截图中的输入框文字若发黑，是上述抓屏伪影，不是 UI 颜色错误。
-
-## 截图（本地，未提交）
-
-以下截图保存在本地 `screenshots/`，不随仓库提交。
-
-- 主界面：`screenshots/main-100.png`
-- 高级设置：`screenshots/advanced.png`
-- 高级设置滚动后：`screenshots/advanced-scrolled.png`
-- 版本管理：`screenshots/versions.png`
-- 多版本滚动：`screenshots/versions-scrolled.png`
-- 未注册邀请状态：`screenshots/invite-unregistered.png`
-- 旧位置注册删除后：`screenshots/stale-registration-deleted.png`
-- 启动后不最小化：`screenshots/play-no-minimize.png`
-- 删除确认：`screenshots/confirm.png`
-- 最小窗口：`screenshots/min-780x540.png`
-- 150% 缩放：`screenshots/scale-150.png`
-- 轨道翻页：`screenshots/scroll-track.png`
+- `launcher_native/*.cs` 中不再出现 `pan.baidu.com`、下载 UA 输入/保存或 4.7 硬编码；
+  仅对下载器保留“不设置专用 UA”的注释。
+- `TBA_release.cer` 不联网更新；没有下载 `/client/release.cer` 或类似接口。
+- 不修改 TBA-server、TBA-hub、tba-release-signer、发布脚本或用户真实客户端目录。
+- 旧 0.1.3 的历史测试截图仍保留在 `screenshots/`，不作为当前行为依据。
+- 0.2.0 改动目前未提交（用户本轮未要求 commit/push）；dist 已更新到上述 SHA。

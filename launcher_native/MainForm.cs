@@ -20,9 +20,10 @@ namespace TbaLauncher
     /// </summary>
     internal sealed partial class MainForm : Form
     {
-        private const string LauncherVersion = "0.1.3";
+        private const string LauncherVersion = "0.2.5";
         private const string DefaultServer = "https://tba-server.komeijiv.cn";
         private const string DefaultCentral = "https://tba-hub.komeijiv.cn";
+        private const string GamePrefix = "TBA_demo_komeijiv_";
         private const float CardRadius = 5f;
         private const int DesignWidth = 860;
         private const int DesignHeight = 600;
@@ -41,10 +42,17 @@ namespace TbaLauncher
         private static string CertPath { get { return Path.Combine(AppDir, "TBA_release.cer"); } }
         private static string LocalManifestPath { get { return Path.Combine(AppDir, "client_version.json"); } }
         private static string EngineDir { get { return Path.Combine(AppDir, "engine"); } }
-        private static string EngineExePath { get { return Path.Combine(EngineDir, "TBA_demo_komeijiv_4.7.exe"); } }
-        private static string EnginePckPath { get { return Path.Combine(EngineDir, "TBA_demo_komeijiv_4.7.pck"); } }
         private static string EngineVersionPath { get { return Path.Combine(EngineDir, "version.txt"); } }
+        private static string EngineInstallPath { get { return Path.Combine(EngineDir, "install.json"); } }
+        private static string EngineNamePath { get { return Path.Combine(EngineDir, "engine.txt"); } }
         private static string VersionsDir { get { return Path.Combine(AppDir, "versions"); } }
+        private static string NewsStatePath { get { return Path.Combine(AppDir, "news_state.json"); } }
+        private string _engineName = "";
+        private string EngineExeName { get { return GamePrefix + _engineName + ".exe"; } }
+        private string EnginePckName { get { return GamePrefix + _engineName + ".pck"; } }
+        private string EngineExePath { get { return Path.Combine(EngineDir, EngineExeName); } }
+        private string EnginePckPath { get { return Path.Combine(EngineDir, EnginePckName); } }
+        private string LauncherPath { get { return Path.Combine(AppDir, "TBA_Launcher.exe"); } }
 
         private readonly HttpClient _http = new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
         private Dictionary<string, object> _settings = new Dictionary<string, object>();
@@ -71,10 +79,10 @@ namespace TbaLauncher
         private bool _started;
 
         // 下载与本地游戏程序校验
-        private string _downloadUserAgent = "pan.baidu.com";
         private int _downloadRetries = 3;
         private FileDownloader _downloader;
         private string _lastDownloadError = "";
+        private bool _lastPckIncremental;
         private string _exeCachePath = "";
         private long _exeCacheSize;
         private long _exeCacheMtime;
@@ -86,12 +94,9 @@ namespace TbaLauncher
         private float _scale = 1f;
         private float _forcedScale;
         private bool _scaling;
-        private TextBox _serverBox;
         private TextBox _centralBox;
-        private TextBox _uaBox;
-        private Panel _serverHost;
         private Panel _centralHost;
-        private Panel _uaHost;
+        private string _serverUrl = DefaultServer;
 
         private Rectangle _headerRect;
         private Rectangle _leftCard;
@@ -105,6 +110,7 @@ namespace TbaLauncher
         private Rectangle _logPanelRect;
         private Rectangle _openBtn;
         private Rectangle _versionsBtn;
+        private Rectangle _newsBtn;
         private Rectangle _exitBtn;
         private Rectangle _checkBtn;
         private Rectangle _playBtn;
@@ -120,8 +126,6 @@ namespace TbaLauncher
         // 左栏内容坐标（滚动内容，原点 = 视口左上角）
         private Rectangle _cSection;
         private Rectangle _cCaption;
-        private Rectangle _cServerBox;
-        private Rectangle _cServerHint;
         private Rectangle _cCheck;
         private Rectangle _cCert;
         private Rectangle _cInviteTop;
@@ -129,19 +133,14 @@ namespace TbaLauncher
         private Rectangle _cAdvCaption;
         private Rectangle _cCentralBox;
         private Rectangle _cAdvHint;
-        private Rectangle _cUaCaption;
-        private Rectangle _cUaBox;
-        private Rectangle _cUaHint;
         private Rectangle _cReg;
         private Rectangle _cUnreg;
         private Rectangle _cInviteStatus;
         private Rectangle _cAdvHint2;
         private int _leftContentHeight;
-        private int _serverHintH;
         private int _certH;
         private int _inviteTopH;
         private int _advHintH;
-        private int _uaHintH;
         private int _advHint2H;
         private int _inviteStatusH;
 
@@ -152,7 +151,10 @@ namespace TbaLauncher
         private string _confirmTitle = "";
         private string _confirmText = "";
         private string _confirmOkLabel = "确定";
+        private string _confirmCancelLabel = "取消";
         private Action _confirmAction;
+        private Action _confirmCancelAction;
+        private Action _confirmCloseAction;
         private Action _inviteModalAction;
         private Rectangle _versionCard;
         private Rectangle _versionInner;
@@ -166,6 +168,15 @@ namespace TbaLauncher
         private Rectangle _inviteOk;
         private Rectangle _inviteCancel;
         private readonly List<VersionEntry> _versions = new List<VersionEntry>();
+
+        // 公告
+        private NewsReadStore _newsStore;
+        private readonly List<NewsItem> _newsItems = new List<NewsItem>();
+        private readonly List<NewsItem> _newsPending = new List<NewsItem>();
+        private bool _newsBusy;
+        private bool _newsPopupOpen;
+        private int _newsUnreadCount;
+        private System.Windows.Forms.Timer _newsTimer;
 
         // 滚动
         private ScrollArea _leftScroll;
@@ -304,16 +315,20 @@ namespace TbaLauncher
 
             _settings = Json.LoadObject(SettingsPath) ?? new Dictionary<string, object>();
             _state = Json.LoadObject(StatePath) ?? new Dictionary<string, object>();
+            _newsStore = NewsReadStore.Load(NewsStatePath);
 
             CreateInputBoxes();
             LoadCert();
+            LoadEngineIdentity();
             MigrateLayout();
+            var installedInfo = ReadInstallInfo();
+            if (installedInfo != null && installedInfo.ExeSha256.Length == 64 && installedInfo.ExeSize > 0)
+                _signedExeMeta = new FileMeta { Sha256 = installedInfo.ExeSha256, Size = installedInfo.ExeSize };
             LoadSettingsToUi();
             _downloader = new FileDownloader(
                 msg => Log(msg, Theme.Muted),
                 DebugLog,
                 () => _closing);
-            _downloader.UserAgent = _downloadUserAgent;
             _downloader.Retries = _downloadRetries;
             RefreshCurrentVersion();
             RefreshInviteStatus(false);
@@ -324,6 +339,9 @@ namespace TbaLauncher
             _inviteTimer = new System.Windows.Forms.Timer { Interval = 1000 };
             _inviteTimer.Tick += (s, e) => PollPendingInvite();
             _inviteTimer.Start();
+            _newsTimer = new System.Windows.Forms.Timer { Interval = 5 * 60 * 1000 };
+            _newsTimer.Tick += (s, e) => _ = RefreshNewsAsync(false);
+            _newsTimer.Start();
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -382,6 +400,7 @@ namespace TbaLauncher
             {
                 _ = CheckUpdateAsync(true);
             }
+            _ = RefreshNewsAsync(true);
             // 不再启动时静默注册 tba://；改为用户在高级设置里手动注册，
             // 避免“无签名程序启动即写协议注册表”这种高危启发式特征。
             BeginInvoke(new Action(() =>
@@ -400,6 +419,7 @@ namespace TbaLauncher
         {
             _closing = true;
             try { if (_inviteTimer != null) { _inviteTimer.Stop(); _inviteTimer.Dispose(); } } catch { }
+            try { if (_newsTimer != null) { _newsTimer.Stop(); _newsTimer.Dispose(); } } catch { }
             try { if (_rsa != null) _rsa.Dispose(); } catch { }
             try { if (_cert != null) _cert.Dispose(); } catch { }
             try { _http.Dispose(); } catch { }
@@ -432,32 +452,6 @@ namespace TbaLauncher
 
         private void CreateInputBoxes()
         {
-            _serverHost = new Panel
-            {
-                BackColor = Theme.Card2,
-                Visible = false,
-                TabStop = false
-            };
-            _serverBox = new WheelTextBox();
-            _serverBox.Multiline = false;
-            _serverBox.WordWrap = false;
-            _serverBox.ScrollBars = ScrollBars.None;
-            _serverBox.BorderStyle = BorderStyle.None;
-            _serverBox.BackColor = Theme.Card2;
-            _serverBox.ForeColor = Theme.Text;
-            _serverBox.ShortcutsEnabled = true;
-            _serverBox.MaxLength = 300;
-            _serverBox.TextChanged += (s, e) => OnSettingsChanged();
-            _serverBox.GotFocus += (s, e) => Invalidate();
-            _serverBox.LostFocus += (s, e) => Invalidate();
-            _serverBox.MouseWheel += (s, e) => WheelAt(e);
-            _serverBox.MouseEnter += (s, e) => { _hoverId = ""; };
-            _serverHost.Controls.Add(_serverBox);
-            _serverHost.MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) _serverBox.Focus(); };
-            _serverHost.MouseWheel += (s, e) => WheelAt(e);
-            _serverHost.Cursor = Cursors.IBeam;
-            Controls.Add(_serverHost);
-
             _centralHost = new Panel
             {
                 BackColor = Theme.Card2,
@@ -483,40 +477,6 @@ namespace TbaLauncher
             _centralHost.MouseWheel += (s, e) => WheelAt(e);
             _centralHost.Cursor = Cursors.IBeam;
             Controls.Add(_centralHost);
-
-            _uaHost = new Panel
-            {
-                BackColor = Theme.Card2,
-                Visible = false,
-                TabStop = false
-            };
-            _uaBox = new WheelTextBox();
-            _uaBox.Multiline = false;
-            _uaBox.WordWrap = false;
-            _uaBox.ScrollBars = ScrollBars.None;
-            _uaBox.BorderStyle = BorderStyle.None;
-            _uaBox.BackColor = Theme.Card2;
-            _uaBox.ForeColor = Theme.Text;
-            _uaBox.ShortcutsEnabled = true;
-            _uaBox.MaxLength = 300;
-            _uaBox.TextChanged += (s, e) => OnDownloadSettingsChanged();
-            _uaBox.GotFocus += (s, e) => Invalidate();
-            _uaBox.LostFocus += (s, e) => Invalidate();
-            _uaBox.MouseWheel += (s, e) => WheelAt(e);
-            _uaBox.MouseEnter += (s, e) => { _hoverId = ""; };
-            _uaHost.Controls.Add(_uaBox);
-            _uaHost.MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) _uaBox.Focus(); };
-            _uaHost.MouseWheel += (s, e) => WheelAt(e);
-            _uaHost.Cursor = Cursors.IBeam;
-            Controls.Add(_uaHost);
-        }
-
-        private void OnDownloadSettingsChanged()
-        {
-            if (_loading) return;
-            _downloadUserAgent = _uaBox == null ? "" : (_uaBox.Text ?? "").Trim();
-            if (_downloader != null) _downloader.UserAgent = _downloadUserAgent;
-            Invalidate();
         }
 
         private void WheelAt(MouseEventArgs e)
@@ -527,9 +487,7 @@ namespace TbaLauncher
         private void PositionInputBoxes()
         {
             var show = !_versionOpen && !_confirmOpen && !_inviteModalOpen;
-            PositionOneInput(_serverHost, _serverBox, _cServerBox, show);
             PositionOneInput(_centralHost, _centralBox, _cCentralBox, show);
-            PositionOneInput(_uaHost, _uaBox, _cUaBox, show);
         }
 
         private void PositionOneInput(Panel host, TextBox box, Rectangle contentRect, bool show)
@@ -620,6 +578,7 @@ namespace TbaLauncher
             _openBtn = new Rectangle(_footerRect.X, _footerRect.Y + (Theme.S(40) - Theme.S(36)) / 2,
                 Theme.S(132), Theme.S(36));
             _versionsBtn = new Rectangle(_openBtn.Right + Theme.S(12), _openBtn.Y, Theme.S(110), Theme.S(36));
+            _newsBtn = new Rectangle(_versionsBtn.Right + Theme.S(12), _openBtn.Y, Theme.S(96), Theme.S(36));
             _exitBtn = new Rectangle(_footerRect.Right - Theme.S(78), _openBtn.Y, Theme.S(78), Theme.S(36));
 
             _leftScroll.Clamp();
@@ -651,14 +610,7 @@ namespace TbaLauncher
             _cSection = new Rectangle(0, y, w, Math.Max(Theme.S(30), lh18 + Theme.S(8)));
             y = _cSection.Bottom + Theme.S(6);
             _cCaption = new Rectangle(0, y, w, lh12);
-            y = _cCaption.Bottom + Theme.S(4);
-            _cServerBox = new Rectangle(0, y, w, Theme.S(32));
-            y = _cServerBox.Bottom + Theme.S(8);
-
-            var serverHint = "填服主给你的地址，例如 https://tba.example.com:8891";
-            _serverHintH = Theme.WrapText(serverHint, f12, w).Count * lh12;
-            _cServerHint = new Rectangle(0, y, w, _serverHintH);
-            y = _cServerHint.Bottom + Theme.S(8);
+            y = _cCaption.Bottom + Theme.S(10);
 
             _cCheck = new Rectangle(0, y, w, Theme.S(28));
             y = _cCheck.Bottom + Theme.S(8);
@@ -686,16 +638,6 @@ namespace TbaLauncher
                 _cAdvHint = new Rectangle(0, y, w, _advHintH);
                 y = _cAdvHint.Bottom + Theme.S(10);
 
-                _cUaCaption = new Rectangle(0, y, w, lh12);
-                y = _cUaCaption.Bottom + Theme.S(4);
-                _cUaBox = new Rectangle(0, y, w, Theme.S(32));
-                y = _cUaBox.Bottom + Theme.S(8);
-
-                var uaHint = "下载 User-Agent；留空表示不发送。默认 pan.baidu.com。";
-                _uaHintH = Theme.WrapText(uaHint, f12, w).Count * lh12;
-                _cUaHint = new Rectangle(0, y, w, _uaHintH);
-                y = _cUaHint.Bottom + Theme.S(8);
-
                 var regW = Math.Min(Theme.S(180), Math.Max(Theme.S(120), w - Theme.S(112)));
                 _cReg = new Rectangle(0, y, regW, Theme.S(36));
                 _cUnreg = new Rectangle(regW + Theme.S(8), y, Math.Min(Theme.S(110), Math.Max(Theme.S(80), w - regW - Theme.S(8))), Theme.S(36));
@@ -715,10 +657,6 @@ namespace TbaLauncher
                 _cAdvCaption = Rectangle.Empty;
                 _cCentralBox = Rectangle.Empty;
                 _cAdvHint = Rectangle.Empty;
-                _cUaCaption = Rectangle.Empty;
-                _cUaBox = Rectangle.Empty;
-                _cUaHint = Rectangle.Empty;
-                _uaHintH = 0;
                 _cReg = Rectangle.Empty;
                 _cUnreg = Rectangle.Empty;
                 _cInviteStatus = Rectangle.Empty;
@@ -762,7 +700,7 @@ namespace TbaLauncher
             _playBtn = new Rectangle(x + bw + Theme.S(8), y, w - bw - Theme.S(8), Theme.S(36));
             y = _checkBtn.Bottom + Theme.S(4);
 
-            var hint = "开始游戏直接启动 engine/ 当前版本；有新版本时只下载游戏数据 pck。";
+            var hint = "开始游戏直接启动 engine/ 当前版本；更新会分别处理启动器、游戏程序 exe 与游戏数据 PCK（支持增量）。";
             var hintH = Theme.WrapText(hint, Theme.F(12f), w).Count * lh12;
             _rHint = new Rectangle(x, y, w, hintH);
             y = _rHint.Bottom + Theme.S(2);
@@ -854,6 +792,7 @@ namespace TbaLauncher
 
             AddHit("openDir", _openBtn, true);
             AddHit("versions", _versionsBtn, !_busy);
+            AddHit("news", _newsBtn, true);
             AddHit("exit", _exitBtn, true);
             AddHit("check", _checkBtn, !_busy);
             AddHit("play", _playBtn, !_busy && File.Exists(EngineExePath) && File.Exists(EnginePckPath));
@@ -1121,12 +1060,8 @@ namespace TbaLauncher
 
         private void HideInputs()
         {
-            if (_serverBox != null) _serverBox.Visible = false;
             if (_centralBox != null) _centralBox.Visible = false;
-            if (_uaBox != null) _uaBox.Visible = false;
-            if (_serverHost != null) _serverHost.Visible = false;
             if (_centralHost != null) _centralHost.Visible = false;
-            if (_uaHost != null) _uaHost.Visible = false;
         }
 
         private void CloseVersionOverlay()
@@ -1141,10 +1076,19 @@ namespace TbaLauncher
 
         private void ShowConfirm(string title, string text, string okLabel, Action action)
         {
+            ShowConfirm(title, text, okLabel, action, "取消", null, null);
+        }
+
+        private void ShowConfirm(string title, string text, string okLabel, Action action,
+            string cancelLabel, Action cancelAction, Action closeAction)
+        {
             _confirmTitle = title;
             _confirmText = text;
             _confirmOkLabel = okLabel;
+            _confirmCancelLabel = string.IsNullOrEmpty(cancelLabel) ? "取消" : cancelLabel;
             _confirmAction = action;
+            _confirmCancelAction = cancelAction;
+            _confirmCloseAction = closeAction;
             _confirmOpen = true;
             LayoutConfirm();
             HideInputs();
@@ -1155,11 +1099,17 @@ namespace TbaLauncher
 
         private void CloseConfirm()
         {
+            var closeAction = _confirmCloseAction;
             _confirmOpen = false;
             _confirmAction = null;
+            _confirmCancelAction = null;
+            _confirmCloseAction = null;
+            _confirmCancelLabel = "取消";
+            _newsPopupOpen = false;
             PositionInputBoxes();
             BuildHits();
             Invalidate();
+            if (closeAction != null) closeAction();
         }
 
         private void ShowInviteModal(Action action)
@@ -1244,6 +1194,7 @@ namespace TbaLauncher
                     return;
                 }
                 if (id == "versions") { OpenVersionOverlay(); return; }
+                if (id == "news") { OpenNewsList(); return; }
                 if (id == "exit") { Close(); return; }
                 if (id == "check") { _ = OnCheckButton(); return; }
                 if (id == "play") { _ = PlayAsync("", ""); return; }
@@ -1261,7 +1212,13 @@ namespace TbaLauncher
                     if (action != null) action();
                     return;
                 }
-                if (id == "confirmCancel") { CloseConfirm(); return; }
+                if (id == "confirmCancel")
+                {
+                    var cancel = _confirmCancelAction;
+                    CloseConfirm();
+                    if (cancel != null) cancel();
+                    return;
+                }
                 if (id == "inviteOk")
                 {
                     var action = _inviteModalAction;
@@ -1317,9 +1274,7 @@ namespace TbaLauncher
         {
             if (_closing) return;
             _busy = value;
-            if (_serverBox != null) _serverBox.ReadOnly = value;
             if (_centralBox != null) _centralBox.ReadOnly = value;
-            if (_uaBox != null) _uaBox.ReadOnly = value;
             if (value)
             {
                 _pressedId = "";
@@ -1440,12 +1395,12 @@ namespace TbaLauncher
         private void SeedStartupLog()
         {
             _logLineHeight = Math.Max(Theme.S(16), Theme.LineHeight(Theme.Mono(12.5f)) + Theme.S(3));
-            Log("填好服务器地址后，点“检查更新”。", Theme.Muted);
-            Log("TBA 启动器已就绪，游戏运行目录：engine/", Theme.Muted);
+            Log("点“检查更新”从 TBA-hub 获取并验证更新。", Theme.Muted);
+            Log("TBA 启动器已就绪，游戏运行目录：engine/（engine " + _engineName + "）", Theme.Muted);
             if (!File.Exists(EngineExePath))
-                Log("警告：engine/ 缺少 TBA_demo_komeijiv_4.7.exe，开始游戏前请放入完整客户端。", Theme.Err);
+                Log("警告：engine/ 缺少 " + EngineExeName + "，开始游戏前请放入完整客户端。", Theme.Err);
             if (!File.Exists(EnginePckPath))
-                Log("警告：engine/ 缺少 TBA_demo_komeijiv_4.7.pck，请点“检查更新”或放入完整客户端。", Theme.Err);
+                Log("警告：engine/ 缺少 " + EnginePckName + "，请点“检查更新”或放入完整客户端。", Theme.Err);
         }
 
         private static void DebugLog(string message)

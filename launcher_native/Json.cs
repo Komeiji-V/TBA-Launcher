@@ -17,6 +17,12 @@ namespace TbaLauncher
             return obj;
         }
 
+        public static object ParseAny(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            try { return Ser.DeserializeObject(text); } catch { return null; }
+        }
+
         public static Dictionary<string, object> LoadObject(string path)
         {
             try

@@ -12,6 +12,11 @@ namespace TbaLauncher
         private static void Main(string[] args)
         {
             var appDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+            if (args.Length > 0 && args[0] == SelfUpdate.ApplyArg)
+            {
+                Environment.ExitCode = SelfUpdate.RunApply(args);
+                return;
+            }
             var invite = args.Length > 0 ? (args[0] ?? "").Trim('"') : "";
             if (invite.StartsWith("--uiscale=", StringComparison.OrdinalIgnoreCase)) invite = "";
 
@@ -33,6 +38,13 @@ namespace TbaLauncher
 
                 try
                 {
+                    SelfUpdate.CleanupLeftovers(appDir);
+                    // helper 还在退出时无法删除自身；稍后再清理一次它留下的副本。
+                    System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        try { System.Threading.Thread.Sleep(6000); SelfUpdate.CleanupHelpers(appDir); }
+                        catch { }
+                    });
                     Application.Run(new MainForm(invite));
                 }
                 finally
