@@ -20,7 +20,7 @@ namespace TbaLauncher
     /// </summary>
     internal sealed partial class MainForm : Form
     {
-        private const string LauncherVersion = "0.2.6";
+        private const string LauncherVersion = "0.2.7";
         private const string DefaultServer = "https://tba-server.komeijiv.cn";
         private const string DefaultCentral = "https://tba-hub.komeijiv.cn";
         private const string GamePrefix = "TBA_demo_komeijiv_";
@@ -157,6 +157,7 @@ namespace TbaLauncher
         private bool _inviteModalOpen;
         private string _confirmTitle = "";
         private string _confirmText = "";
+        private string _confirmFullText = "";
         private string _confirmOkLabel = "确定";
         private string _confirmCancelLabel = "取消";
         private bool _confirmShowCancel = true;
@@ -1095,7 +1096,8 @@ namespace TbaLauncher
             string cancelLabel, Action cancelAction, Action closeAction)
         {
             _confirmTitle = title;
-            _confirmText = text;
+            _confirmFullText = text ?? "";
+            _confirmText = _confirmFullText;
             _confirmOkLabel = okLabel;
             _confirmShowCancel = !string.IsNullOrEmpty(cancelLabel);
             _confirmCancelLabel = _confirmShowCancel ? cancelLabel : "取消";
@@ -1173,13 +1175,46 @@ namespace TbaLauncher
         {
             var w = Math.Min(Theme.S(440), ClientSize.Width - Theme.S(24));
             var titleH = Theme.LineHeight(Theme.F(18f)) + Theme.S(6);
-            var bodyH = Theme.WrapText(_confirmText, Theme.F(13f), w - Theme.S(32)).Count * Theme.LineHeight(Theme.F(13f));
-            var h = Theme.S(14) + titleH + Theme.S(10) + bodyH + Theme.S(14) + Theme.S(36) + Theme.S(14);
+            var f13 = Theme.F(13f);
+            var lineH = Math.Max(1, Theme.LineHeight(f13));
+            var bodyW = w - Theme.S(32);
+            var fixedH = Theme.S(14) + titleH + Theme.S(10) + Theme.S(14) + Theme.S(36) + Theme.S(14);
+            // 弹窗再长也不能超出窗口：放不下时截断正文并加省略提示。
+            var maxBodyH = Math.Max(lineH * 2, ClientSize.Height - Theme.S(16) - fixedH);
+            _confirmText = FitConfirmText(_confirmFullText, f13, bodyW, lineH, maxBodyH);
+            var bodyH = Theme.WrapText(_confirmText, f13, bodyW).Count * lineH;
+            var h = fixedH + bodyH;
             _confirmCard = new Rectangle((ClientSize.Width - w) / 2, (ClientSize.Height - h) / 2, w, h);
             var inner = new Rectangle(_confirmCard.X + Theme.S(16), _confirmCard.Y + Theme.S(14),
                 _confirmCard.Width - Theme.S(32), _confirmCard.Height - Theme.S(28));
             _confirmOk = new Rectangle(inner.Right - Theme.S(90), inner.Bottom - Theme.S(36), Theme.S(90), Theme.S(36));
             _confirmCancel = new Rectangle(_confirmOk.X - Theme.S(8) - Theme.S(90), _confirmOk.Y, Theme.S(90), Theme.S(36));
+        }
+
+        private static string FitConfirmText(string text, Font font, int width, int lineH, int maxBodyH)
+        {
+            text = text ?? "";
+            if (Theme.WrapText(text, font, width).Count * lineH <= maxBodyH) return text;
+            const string suffix = "\n…（内容较长，已省略）";
+            var budget = Math.Max(lineH, maxBodyH - lineH * 2);
+            var lo = 0;
+            var hi = text.Length;
+            var best = 0;
+            while (lo <= hi)
+            {
+                var mid = (lo + hi) / 2;
+                var count = Theme.WrapText(text.Substring(0, mid), font, width).Count;
+                if (count * lineH <= budget)
+                {
+                    best = mid;
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid - 1;
+                }
+            }
+            return text.Substring(0, best).TrimEnd() + suffix;
         }
 
         private void LayoutInviteModal()

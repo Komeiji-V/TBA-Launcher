@@ -1859,23 +1859,44 @@ namespace TbaLauncher
                     Fail("游戏启动失败：无法创建游戏进程。");
                     return;
                 }
-                var exited = false;
-                try { exited = await Task.Run(() => proc.WaitForExit(2500)); }
-                catch (Exception ex) { DebugLog("wait game process: " + ex.Message); }
+                // 用 2.5 秒时间窗判断启动，同时记录游戏窗口有没有出现过。
+                // 窗口出来过、退出码又是 0，通常是玩家自己把窗口关了（哪怕只开了几秒），
+                // 按正常退出处理；始终没见到窗口就退出的，仍按启动失败提示。
+                var windowSeen = false;
+                var watch = Stopwatch.StartNew();
+                while (!_closing)
+                {
+                    try
+                    {
+                        if (proc.HasExited) break;
+                        if (proc.MainWindowHandle != IntPtr.Zero) windowSeen = true;
+                    }
+                    catch { break; }
+                    if (watch.ElapsedMilliseconds >= 2500) break;
+                    await Task.Delay(100);
+                }
                 if (_closing)
                 {
                     try { proc.Dispose(); } catch { }
                     return;
                 }
-                if (!exited)
-                {
-                    try { exited = proc.HasExited; } catch { }
-                }
+                var exited = true;
+                try { exited = proc.HasExited; } catch { }
                 if (exited)
                 {
-                    // 2.5 秒内退出：无论退出码是 0 还是非 0，都判启动失败。
                     var code = -1;
                     try { code = proc.ExitCode; } catch { }
+                    if (code == 0 && windowSeen)
+                    {
+                        // 玩家刚打开就自己关掉：按正常退出更新状态，不弹启动失败/快速退出提示。
+                        _gameProcess = proc;
+                        _gamePid = proc.Id;
+                        _gameStartedAt = startedAt;
+                        DebugLog("game closed normally within 2.5s: pid=" + proc.Id + " windowSeen=True");
+                        FinishGameRun(proc, code, startedAt);
+                        return;
+                    }
+                    // 没见到游戏窗口就退出（无论退出码 0 还是非 0）按启动失败处理。
                     HandleEarlyGameExit(proc, code, startedAt);
                     return;
                 }
@@ -1950,6 +1971,23 @@ namespace TbaLauncher
             }
         }
 
+        /// <summary>弹窗里用的日志预览：最多 maxLines 行，每行最长 maxChars 个字符。</summary>
+        private static string BuildLogPreview(string tail, int maxLines, int maxChars)
+        {
+            if (string.IsNullOrEmpty(tail)) return "";
+            var parts = tail.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            var lines = new List<string>();
+            for (var i = parts.Length - 1; i >= 0 && lines.Count < maxLines; i--)
+            {
+                var line = parts[i].Trim();
+                if (line.Length == 0) continue;
+                if (line.Length > maxChars) line = line.Substring(0, maxChars) + "…";
+                lines.Add(line);
+            }
+            lines.Reverse();
+            return string.Join(Environment.NewLine, lines.ToArray());
+        }
+
         /// <summary>2.5 秒内退出的启动失败处理：不设置 _gamePid、不显示“已启动”。</summary>
         private void HandleEarlyGameExit(Process proc, int exitCode, DateTime startedAt)
         {
@@ -1968,11 +2006,12 @@ namespace TbaLauncher
             sb.AppendLine("游戏启动后立即退出（exit code " + exitCode + "）。");
             sb.AppendLine("运行时间：" + elapsed + " 秒");
             sb.AppendLine("日志文件：engine\\game-start.log");
-            if (!string.IsNullOrEmpty(tail))
+            var preview = BuildLogPreview(tail, 4, 100);
+            if (!string.IsNullOrEmpty(preview))
             {
                 sb.AppendLine();
                 sb.AppendLine("日志最后几行：");
-                sb.Append(tail);
+                sb.Append(preview);
             }
             sb.AppendLine();
             sb.AppendLine("可以打开上面的日志看看失败原因，或者把日志发给服主。");
@@ -2032,22 +2071,25 @@ namespace TbaLauncher
                     DebugLog("game-start.log 为空或不存在：" + GameLogPath);
                 else
                     DebugLog("game exited shortly after start; game-start.log 尾部：" + Environment.NewLine + tail);
-                if (!_busy && !_confirmOpen && !_inviteModalOpen && !_versionOpen && !_newsPopupOpen)
+                // 退出码 0 一般是玩家自己正常关闭窗口（开了几秒就关也一样），只更新状态，不弹警告。
+                // 非 0 的快速退出才提示，并且弹窗里只放几行截断后的日志预览。
+                if (exitCode != 0 && !_busy && !_confirmOpen && !_inviteModalOpen && !_versionOpen && !_newsPopupOpen)
                 {
+                    var preview = BuildLogPreview(tail, 4, 100);
                     var sb = new StringBuilder();
                     sb.AppendLine("游戏退出得很快（运行 " + elapsed + " 秒，exit code " + exitCode + "）。");
-                    if (!string.IsNullOrEmpty(tail))
+                    if (!string.IsNullOrEmpty(preview))
                     {
                         sb.AppendLine();
                         sb.AppendLine("engine\\game-start.log 最后几行：");
-                        sb.Append(tail);
+                        sb.Append(preview);
                     }
                     else
                     {
                         sb.AppendLine("没有找到 engine\\game-start.log，或者日志还是空的。");
                     }
                     sb.AppendLine();
-                    sb.AppendLine("如果这不是你主动关闭的，请把这个日志发给服主看看。");
+                    sb.AppendLine("详细内容在日志里，也可以把日志发给服主。");
                     ShowConfirm("游戏已退出", sb.ToString().TrimEnd(), "知道了", null);
                 }
             }

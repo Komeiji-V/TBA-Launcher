@@ -1,5 +1,15 @@
 # TBA 启动器 .NET 版测试记录
 
+## 0.2.7（2026-12-26）
+
+这一版只是把版本号从 0.2.6 改成 0.2.7：`MainForm.cs` 的 `LauncherVersion`，csproj 的 `Version`（0.2.7）、`FileVersion`（0.2.7.0）、`InformationalVersion`（0.2.7），以及 README 和 `说明.txt` 里的当前版本。代码逻辑与 0.2.6（含 `2a70025` 的手动关闭判定和弹窗长度限制）相同，协议、证书、补丁、自更新均未改。
+
+- `launcher_native\build\TBA_Launcher.exe` 和 `dist\TBA_Launcher.exe`：270,848 字节，SHA-256 `D665261779A774F3B6B22F9A97DF874B4593D8C81D93F72030EB7013D17D9837`；构建 0 warning / 0 error。
+- `FileVersion 0.2.7.0`，`ProductVersion 0.2.7`，窗口标题“TBA 启动器 0.2.7”。
+- 资源仍只有 `TbaLauncher.app.ico`、`TBA_release.cer`；证书 1002 字节，SHA-256 `b7aab040b5a0ead37101f4c79050ef0dc03a658764a1b063f1d57c0badd07192`。
+- 启动真实 hub 检查正常：`launcher_version=0.2.6 launcher_seq=202612260750`，`policy_seq=202612250747`，`patches=0`。这是 0.2.7 手动分发的包，和 hub 上的 0.2.6 哈希不同所以 `launcher_update=True`，属正常。
+- 其余功能测试沿用下面 0.2.6 的记录。
+
 ## 0.2.6（2026-12-26）
 
 这一版是在 0.2.5（`93c918d`）的基础上改的。`MainForm.cs` 的 `LauncherVersion` 和 csproj 的版本一起升到 0.2.6，`FileVersion` 为 0.2.6.0。三通道协议、默认 hub/server，以及 HubRelease、UpdateLogic、DeltaPatch、SelfUpdate、Downloader、NewsService 和证书加载都没有动。
@@ -11,8 +21,8 @@
 - 校验按“文件在不在、大小对不对、完整算一遍 SHA-256”的顺序来，哈希放在 `Task.Run` 里算，算完还会确认大小和修改时间没有变。exe 仍按路径、大小和修改时间缓存结果；PCK 每次启动都重新计算，不走缓存。失败时弹窗列出期望和实际的 SHA-256、大小，日志写 `pck verify failed ...`，不会设置 `_gamePid`，也不会出现“游戏已启动”。
 - `EnsureInstalledMetadata` 以前发现 `install.json` 和当前文件的 build 或大小对不上，就会用当前文件重算哈希写回去，结果损坏的 PCK 反而被当成了期望值。现在 `install.json` 里四项（`exe_sha256`、`pck_sha256` 为 64 位十六进制，两个 size 大于 0）都有效时直接保留。只有旧目录或手工包缺这些字段时，才按当前文件建立基线，日志里记一条 `install metadata baseline（TOFU），非签名校验`。exe 和 PCK 都按这个规则处理。
 - 启动参数改为 `--verbose --log-file game-start.log`；有邀请时邀请参数仍放在 `--` 后面。启动前会删掉上一次的 `engine/game-start.log`。
-- 2.5 秒内退出，不管退出码是不是 0，都算启动失败。`HandleEarlyGameExit` 会把退出码、日志路径和日志最后 20 行写进 `launcher.log`，弹窗里也会显示，并提示查看日志或联系服主。
-- 超过 2.5 秒还在运行，才记“游戏已启动”，然后用后台任务等待进程退出。退出后清掉 `_gamePid` 和 `_gameRunning`，界面显示“游戏已退出（exit code X）”，日志记运行时长，按钮恢复成“开始游戏”。如果启动后 10 秒内就退出，会把 `game-start.log` 的末尾附到 `launcher.log`；没有其他弹层挡着的话也会弹个提示。
+- 启动后有 2.5 秒观察期：轮询进程是否退出，同时记录游戏窗口（`MainWindowHandle`）有没有出现过。退出时如果退出码是 0 且窗口出现过，按玩家正常关闭处理（`game closed normally within 2.5s`），走正常退出流程、不弹警告；始终没见到窗口就退出（不管退出码 0 还是非 0）走 `HandleEarlyGameExit`，把退出码、日志路径和日志最后 20 行写进 `launcher.log`，弹窗只显示最后 4 行（每行最多 100 字符）的预览。
+- 超过 2.5 秒还在运行，才记“游戏已启动”，然后用后台任务等待进程退出。退出后清掉 `_gamePid` 和 `_gameRunning`，界面显示“游戏已退出（exit code X）”，日志记运行时长，按钮恢复成“开始游戏”。启动后 10 秒内退出都会把 `game-start.log` 的末尾附到 `launcher.log`；只有退出码非 0 时才弹“游戏已退出”提示（退出码 0 是正常关闭，比如打开后马上自己关掉）。
 - 游戏运行期间按钮显示“游戏运行中”并且不可点。文件缺失或损坏时按钮仍然能点，这样点下去能看到具体失败原因，而不是只有一个灰色的按钮。`KillGame` 主动结束的进程（比如邀请重开）不会被当成异常退出。
 
 ### 复查时修掉的几处
@@ -20,16 +30,17 @@
 - `IsGameRunning` 会检查外部启动的游戏进程，并把 `_gameRunning` 置为 true，但 0.2.6 第一版没有定时刷新。外部启动的游戏关掉后，按钮就会一直停在“游戏运行中”。现在 `PollPendingInvite` 的每秒定时器里会刷新一次运行状态。实测：先直接启动 `TBA_demo_komeijiv_4.7.exe`，启动器按钮变成“游戏运行中”；外部进程结束后约 1 秒，按钮回到“开始游戏”，再点可以正常启动。
 - 纯提示的确认弹窗以前也带一个“取消”按钮，因为 `ShowConfirm` 的四参数重载默认传了“取消”。现在没有确认动作（`action == null`）的提示只保留一个“知道了”。删除旧版本这类需要确认的弹窗不变。
 - 删掉了失败弹窗里重复的说明。原来标题下写一句“本地游戏数据校验失败（文件可能下载不完整或已损坏）”，下面“原因”里再写一遍，结尾再劝一遍重新下载。现在只列文件、期望/实际 SHA-256、期望/实际大小和一行校验结果，最后提一句重新下载。
+- 后来用户反馈：手动打开后几秒就关掉窗口，也会弹“游戏退出得很快”；弹窗把 20 行原始日志全部塞进 440 像素宽的卡片，内容太长，超出了启动器窗口。现在退出码 0 且窗口出现过的快速关闭只更新状态，不弹提示；非 0 的快速退出才提示，日志预览最多 4 行、每行 100 字符。`LayoutConfirm` 也加了高度上限，正文过长时用“内容较长，已省略”截断，卡片不会再超出窗口。
 
 ### 最终构建
 
 Windows 这边的 dotnet 只有 runtime，没有 SDK，所以用 `launcher_native\build.ps1` 的 WSL Ubuntu-26.04 分支（把 `C:\Program Files\dotnet\` 临时从 PATH 里去掉，让脚本走到 `$HOME/tools/dotnet`）。结果是 Build succeeded，0 Warning，0 Error。
 
-- `launcher_native\build\TBA_Launcher.exe` 和 `dist\TBA_Launcher.exe`：269,824 字节，SHA-256 `339C14139CC90409A985CE19468FAA1D1055153B41BAD45DB7BA85975233199B`。
+- `launcher_native\build\TBA_Launcher.exe` 和 `dist\TBA_Launcher.exe`：270,848 字节，SHA-256 `58655DB203855242DFF0CF4DC7F1FC86F63348BBC32FF122EAF794EBA3007C87`。
 - `FileVersion` 0.2.6.0，`ProductVersion` 0.2.6，窗口标题“TBA 启动器 0.2.6”。
 - 用 Windows PowerShell 5.1 的 `ReflectionOnlyLoadFrom` 看最终 exe 的资源，只有 `TbaLauncher.app.ico` 和 `TBA_release.cer`；证书 1002 字节，SHA-256 `b7aab040b5a0ead37101f4c79050ef0dc03a658764a1b063f1d57c0badd07192`。`dist\TBA_release.cer` 没有变。
 
-下面这些功能测试大多是在 0.2.6 第一版构建（SHA-256 `270696A5D87C1F76E927E48BEBF76CDA6B45F3EB0CFD55F6B68D047487109596`）上跑的。之后只改了弹窗按钮、文案和运行状态刷新，重新构建成最终版，又用最终 exe 重跑了 PCK 损坏、exit0 早退、正常启动三个场景，结果一致。
+下面这些功能测试大多是在 0.2.6 第一版构建（SHA-256 `270696A5D87C1F76E927E48BEBF76CDA6B45F3EB0CFD55F6B68D047487109596`）上跑的。之后修了弹窗按钮、文案、运行状态刷新，以及这次的手动关闭判定和弹窗长度限制。最终构建复测了以下场景：GUI 窗口出现后 1.4 秒 exit0（不弹提示）、启动 4 秒多后手动 WM_CLOSE exit0（不弹提示）、4.4 秒后 exit3（弹短提示）、无窗口 exit0（仍判启动失败），以及真实客户端启动并在 6.7 秒时手动关闭（不弹提示）。PCK、更新、自更新、版本切换、公告的回归是在之前的构建上跑的，相应代码此后没有改动。
 
 ### 测试环境
 
@@ -66,9 +77,15 @@ PCK 从 200000 字节截到 199000 字节时，`pck verify failed ... expected_s
 - 伪引擎 `exit0`：`game exited early: pid=... exit=0 elapsed=0.3s log=...\engine\game-start.log`。launcher.log 带上了日志末尾两行，后面是 `FAIL: 游戏启动后立即退出（exit code 0）。请查看 engine\game-start.log 或联系服主。` 弹窗标题“游戏启动失败”，显示退出码、运行时间、日志路径和最后几行，没有“游戏已启动”。
 - 伪引擎 `exit3`：同样判失败，显示 `exit code 3`，日志末尾有 `[fake] fatal`。
 - 强制 `sleep:16000:0`：2.5 秒后界面按钮变成“游戏运行中”，16.5 秒后自然退出，日志有 `game exited: pid=... exit=0 elapsed=16.5s`，界面显示“游戏已退出：exit code 0（运行 16.5 秒）”，按钮恢复。跑过 10 秒的退出不会弹快速退出提示。
-- 强制 `sleep:6500:0`：6.9 秒后退出，launcher.log 追加了 game-start.log 的末尾，界面弹“游戏已退出”，附退出码和日志，按钮恢复。
+- 强制 `sleep:6500:0`（修复前的旧构建）：6.9 秒后退出，launcher.log 追加了 game-start.log 的末尾，界面弹“游戏已退出”，附退出码和日志，按钮恢复。这条后来按用户反馈改掉了：exit 0 的正常关闭不再弹提示。
 - 邀请：在 8890 端口起了一个只回 `/api/v1/rooms/testroom` 的本地 mock，再用 `tba://join?room=testroom` 启动。伪引擎收到的参数是 `--verbose --log-file game-start.log -- --invite-room=testroom --server=http://127.0.0.1:8890`（.NET 把命令行的引号去掉了）；日志里的命令行是 `... --server="http://127.0.0.1:8890"`。`engine\game-start.log` 正常生成。
 - 真实引擎：用 production 0.2.6 启动复制过来的真实客户端，`exe verify ok ... c42eb5d1...`、`pck verify ok sha=1aa3a731...e6b5 size=106939620`，随后 `游戏已启动：pid=32572（存活超过 2.5 秒）`。Godot 进程存活，窗口标题“TBA 重制 demo”，Responding 为 True；`engine\game-start.log` 开头是 `Godot Engine v4.7.stable.official.5b4e0cb0 - https://godotengine.org`。这时启动器按钮是“游戏运行中”。向游戏窗口发 `WM_CLOSE` 后进程退出，`launcher.log` 记录 `game exited: pid=32572 exit=0 elapsed=34.0s`，界面显示“游戏已退出：exit code 0（运行 34.0 秒）”和状态“游戏已退出（exit code 0）”，按钮恢复成“开始游戏”。
+- 最终构建的复测（Windows 实机）：
+  - GUI 伪引擎：窗口出现后 1.2 秒自动 exit 0，日志有 `game closed normally within 2.5s: pid=... windowSeen=True` 和 `game exited: pid=... exit=0 elapsed=1.4s`；界面直接显示“游戏已退出（exit code 0）”，没有弹窗（`screenshots/accept-026-manual-close-within-2s.png`）。
+  - GUI 伪引擎：等到“游戏已启动：pid=28912”后手动发 WM_CLOSE，4.1 秒时 exit 0；`game exited: pid=28912 exit=0 elapsed=4.1s`，没有弹窗，按钮恢复（`screenshots/accept-026-manual-close-no-popup.png`）。
+  - 真实客户端（最终构建）：`pck verify ok ... 1aa3a731...e6b5 size=106939620`，`游戏已启动：pid=20620`，窗口“TBA 重制 demo”。6.7 秒时发 WM_CLOSE，记录 `game exited: pid=20620 exit=0 elapsed=6.7s`，界面只显示“游戏已退出（exit code 0）”，没有弹窗（`screenshots/accept-026-realgame-after-exit.png`）。
+  - GUI 伪引擎：启动成功后在 4.4 秒以 exit 3 退出，仍会弹出“游戏已退出”，里面只显示最后 4 行（每行截到 100 字符）的日志，弹窗完整落在窗口内（`screenshots/accept-026-quick-exit-short.png`）。
+  - 无窗口的 console 伪引擎立即 exit 0：仍记录 `game exited early: ... exit=0 elapsed=0.4s` 和 `FAIL: 游戏启动后立即退出（exit code 0）...`，弹“游戏启动失败”，没有因为这次改动被放过。
 
 ### 回归
 
@@ -82,7 +99,7 @@ PCK 从 200000 字节截到 199000 字节时，`pck verify failed ... expected_s
 
 ### 没做和要注意的
 
-- 没有生成或签署 0.2.6 的 launcher 清单，没有上传 OSS、发布 Hub，也没有 git push。PCK、引擎、Hub、服务端和签名脚本都没改。
+- 没有生成或签署 0.2.6 的 launcher 清单，没有上传 OSS，也没有发布 Hub。PCK、引擎、Hub、服务端和签名脚本都没改。代码已推送（提交 `25e8c31`）；之后针对手动关闭和弹窗长度的修复是新的本地提交。
 - 真实 hub 上的 launcher 记录还是 0.2.5。真正的 0.2.5 升 0.2.6 自更新要等清单发布后再测，这次只做了 mock 回归。
 - TOFU 基线只用于缺 `install.json` 的旧目录和手工包，它不是签名校验；建立之后就以这份值作为启动检查的期望值。
 - 直接双击引擎 exe 仍然不经过启动器的 PCK 校验，也没有这些失败提示。文档里已经建议从启动器进入游戏。
